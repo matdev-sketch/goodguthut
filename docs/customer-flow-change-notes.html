@@ -1,0 +1,279 @@
+<!doctype html>
+
+<html lang="en">
+
+<head>
+
+<meta charset="utf-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Customer flow change notes · Version 5 · Good Gut</title>
+
+<style>
+
+:root { color-scheme: light; --ink:#203b33; --muted:#57675e; --paper:#fffefb; --line:#dde4db; }
+
+* { box-sizing:border-box; }
+
+html { scroll-behavior:smooth; scroll-padding-top:24px; }
+
+body { margin:0; background:#f2f4ee; color:var(--ink); font:16px/1.75 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+
+.wrap { max-width:1120px; margin:auto; padding:56px 28px 72px; }
+
+header { margin-bottom:36px; max-width:820px; }
+
+.eyebrow { font-size:12px; font-weight:700; letter-spacing:.15em; text-transform:uppercase; color:var(--muted); margin:0 0 12px; }
+
+h1 { font-size:clamp(30px,5vw,46px); line-height:1.15; letter-spacing:-.035em; margin:0 0 18px; }
+
+.date { color:var(--muted); font-size:14px; margin:0 0 20px; }
+
+.notice { padding:18px 22px; background:#e6eddf; border-left:4px solid #678259; border-radius:0 10px 10px 0; margin:0; }
+
+.layout { display:grid; grid-template-columns:240px minmax(0,1fr); gap:32px; align-items:start; }
+
+nav { position:sticky; top:24px; padding:8px 0; }
+
+nav h2 { margin:0 0 12px; font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
+
+nav a { display:block; text-decoration:none; font-size:14px; line-height:1.5; padding:9px 12px; margin:3px 0; border-radius:8px; color:var(--muted); }
+
+nav a:hover { background:#e3e9de; color:var(--ink); }
+
+a:focus-visible { outline:3px solid #678259; outline-offset:3px; }
+
+section { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:28px 32px; margin-bottom:20px; }
+
+section:target { border-color:#678259; }
+
+h2 { font-size:21px; line-height:1.35; letter-spacing:-.015em; margin:0 0 18px; }
+
+ul { padding-left:21px; margin:0; }
+
+li { padding-left:5px; margin:0 0 12px; }
+
+li:last-child { margin-bottom:0; }
+
+li::marker { color:#7b926c; }
+
+strong { font-weight:700; }
+h3 { font-size:16px; margin:24px 0 12px; }
+blockquote { margin:0; padding:18px 22px; border-left:3px solid #7b926c; background:#f2f4ee; border-radius:0 8px 8px 0; }
+
+.source-note { color:var(--muted); font-size:13px; margin:12px 0 20px; }
+details { margin-top:28px; border-top:1px solid var(--line); padding-top:18px; }
+summary { cursor:pointer; font-weight:700; }
+.source-index { padding-left:24px; font-size:13px; }
+code { overflow-wrap:anywhere; }
+footer { margin-top:24px; color:var(--muted); font-size:13px; text-align:right; }
+
+@media(max-width:760px) { .wrap { padding:32px 18px 40px; } .layout { grid-template-columns:1fr; gap:20px; } nav { position:static; border-bottom:1px solid var(--line); padding:0 0 20px; } nav a { padding:6px 0; } section { padding:24px 22px; } }
+
+@media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+
+@media print { body { background:white; font-size:11pt; color:#111; } .wrap { max-width:none; padding:0; } nav,footer { display:none; } .layout { display:block; } section { border:0; border-radius:0; padding:12px 0; margin:0; break-inside:avoid; } header { margin-bottom:12px; } h1 { font-size:28pt; } .notice { background:none; border-color:#777; } }
+
+</style>
+
+</head>
+
+<body>
+
+<div class="wrap">
+
+<header>
+
+<p class="eyebrow">Good Gut · Planning notes</p>
+
+<h1>Customer flow change notes</h1>
+
+<p class="date">Version 5 · Updated: 18 November 2026 · <a href="customer-flow-change-notes.v4.html">View version 4</a> · <a href="customer-flow-change-notes.v3.html">View version 3</a> · <a href="customer-flow-change-notes.v2.html">View version 2</a> · <a href="customer-flow-change-notes.v1.html">View version 1</a></p>
+
+<p class="notice">These notes capture requested changes from a joint discussion. They are a planning record only; no implementation is authorized by this document. Unresolved details are listed below for later confirmation.</p>
+
+</header>
+
+<div class="layout">
+
+<nav aria-label="Contents"><h2>Contents</h2><a href="#section-1">1. Configurable maximum quantity per SKU</a>
+
+<a href="#section-2">2. Option to limit orders to available inventory</a>
+
+<a href="#section-3">3. Subscription quantities and minimums</a>
+
+<a href="#section-4">4. Delivery wording and date selection</a>
+
+<a href="#section-5">5. Checkout presentation and fees</a>
+
+<a href="#section-6">6. Mandatory email and order update messaging</a>
+
+<a href="#section-7">7. Customer confirmation / receipt emails</a>
+
+<a href="#admin-emails">8. Admin panel notification emails</a>
+<a href="#arrival">9. Delivery email arrival estimate</a>
+<a href="#tax-invoice">10. PDF tax invoice</a>
+<a href="#feedback">11. Manual WhatsApp feedback request</a>
+<a href="#production-age">12. Production dates and ten-day shipping cutoff</a>
+<a href="#spadika-feedback">13. Spadika feedback</a>
+<a href="#section-8">Deferred</a>
+<a href="#version-history">Version history</a></nav>
+
+<main><section id="section-1"><h2>1. Configurable maximum quantity per SKU</h2><ul><li>Replace the current overall maximum of 24 bottles with a maximum quantity per SKU.</li><li>Make the maximum configurable in the admin panel.</li><li>The exact maximum is still to be confirmed; do not assume 24 is the intended per-SKU maximum.</li><li>Confirm whether each SKU should have its own setting or whether one admin setting should apply to every SKU.</li></ul></section>
+
+<section id="section-2"><h2>2. Option to limit orders to available inventory</h2><ul><li>Add an admin option to prevent orders from creating additional production requirements when inventory is insufficient.</li><li>Example: with eight Kokum Carrot Kanji bottles available, an order for ten currently commits eight from inventory and requests production of two more. When inventory-only ordering is enabled, those extra two must not be ordered or sent for production.</li><li>Limit the quantity a customer can order to available inventory. Show “Out of stock” when no orderable inventory remains.</li><li>The discussion later favored showing inventory only. Confirm whether inventory-only ordering should be the default and whether this option is configured per SKU or for the whole shop.</li></ul></section>
+
+<section id="section-3"><h2>3. Subscription quantities and minimums</h2><ul><li>Remove the fixed four-bottle minimum for subscriptions.</li><li>Allow the subscription minimum to be configured in admin rather than enforced as a hardcoded value.</li><li>A three-bottle subscription should be possible when the configured minimum permits it.</li><li>The discussion also stated that the minimum of four for one-time orders had already been removed. Verify the current behavior before treating that as additional implementation work.</li></ul></section>
+
+<section id="section-4"><h2>4. Delivery wording and date selection</h2><ul><li>Show a delivery estimate of <strong>4–5 working days</strong> instead of a specific calendar date such as 24 November.</li><li>Remove the customer&#x27;s option to choose or change the delivery date.</li><li>Remove the extra “Delivery takes four to five working days” text from the contact/address step (name, address, phone number, and email). Keep the estimate in the appropriate delivery summary without duplicating it in that step.</li><li>Interpretation to confirm: the spoken transcript&#x27;s “45 working days” means “4–5 working days,” consistent with the later explicit wording.</li></ul></section>
+
+<section id="section-5"><h2>5. Checkout presentation and fees</h2><ul><li>Make the discount-code text/control smaller, prettier, and less visually imposing.</li><li>Keep the small cart fee for orders below four bottles: three bottles or fewer incur the fee; four or more do not.</li><li>Confirm how this fee applies to subscriptions now that three-bottle subscriptions should be possible.</li><li>Delivery-fee pricing remains open for discussion. No new amount or pricing rule was agreed.</li></ul></section>
+
+<section id="section-6"><h2>6. Mandatory email and order update messaging</h2><ul><li><strong>Make the customer email field mandatory instead of optional.</strong></li><li>Hide the message “We have sent a fresh update link to your new email address” when no email address has been entered.</li><li>Do not show a sent-email confirmation when there is no destination email address.</li></ul></section>
+
+<section id="section-7"><h2>7. Customer confirmation / receipt emails</h2><ul><li>Replace “What’s in your set” with <strong>“What’s in your bag”</strong> in customer emails. Use “bag” rather than “set” for the customer’s order contents.</li><li>Keep customer confirmation/receipt emails polished and concise: just a few clear lines, with simple, tasteful formatting.</li><li>Use a simple, warm opening such as “Thanks for choosing Good Gut!” and clearly communicate that the order is confirmed.</li><li>For unpaid / never-collect / promo orders, remove the fee/payment section and omit amounts from the email. Confirm the exact order statuses covered before implementing the condition.</li><li>Keep delivery information clear and prominent. The final spoken remarks about exactly which delivery details should remain were incomplete and need confirmation.</li><li>An explanation of a confirmation-related item was requested, but the transcript does not identify the item clearly enough to specify a change. Clarify it before implementation.</li></ul></section>
+
+<section id="admin-emails"><h2>8. Admin panel notification emails</h2><ul><li>Treat admin panel notification emails as a separate email type from customer confirmation/receipt emails.</li><li>Specific changes to the admin notification email content or design have not yet been specified.</li></ul></section>
+<section id="arrival"><h2>9. Delivery email arrival estimate</h2><ul>
+<li>Set the estimated arrival to <strong>two hours from the time the delivery email is sent</strong>.</li>
+<li>If an approximate delivery duration is currently hardcoded as one hour in a manual delivery flow, change that duration to two hours.</li>
+<li>This is the arrival estimate for a delivery already going out. The earlier 4–5 working days estimate for order fulfilment remains a separate requirement.</li>
+<li>The spoken reference to “manual referral delivery addresses” was unclear; confirm which manual delivery flow or template this refers to before implementing.</li>
+</ul></section>
+<section id="tax-invoice"><h2>10. PDF tax invoice</h2><ul>
+<li>When an order is marked delivered, generate a proper <strong>PDF document</strong> for its invoice and make it available to the customer.</li>
+<li>Label the document <strong>“Tax Invoice”</strong>, rather than just “Invoice”.</li>
+<li>Create a polished, structured invoice format containing all important order and invoice information. The final template has not yet been agreed.</li>
+<li>Suggested fields for the template review: business and customer details, invoice number and date, order reference, item descriptions, quantities, prices, discounts, fees, applicable tax details, totals, and payment status. Confirm the final fields and tax treatment before implementation.</li>
+<li>The PDF must be an actual customer-accessible document. Whether to attach it to an email, provide a download link, or both remains to be confirmed.</li>
+</ul></section>
+<section id="feedback"><h2>11. Manual WhatsApp feedback request</h2><ul>
+<li>Add a <strong>“Request feedback”</strong> button alongside “Mark as delivered” in admin order management. Make this action available for all orders, including manually created orders.</li>
+<li>Keep feedback requests manual for now. Do not automatically request feedback when an order is placed or marked delivered.</li>
+<li>Follow the existing WhatsApp handoff used by “Mark as delivered”: open WhatsApp addressed to the customer with the feedback message prefilled for the admin to send.</li>
+<li>The feedback button sends no email. It is a separate action and should not mark the order delivered again or repeat other delivery actions.</li>
+<li>Include a Google review link in the WhatsApp message. The actual review URL still needs to be supplied.</li>
+<li>Hardcode the feedback message initially; it can be edited in the code later. An admin message editor is not requested at this stage.</li>
+</ul>
+<h3>Suggested WhatsApp message</h3>
+<blockquote>Hi! We hope you’re enjoying your Good Gut goodies. We’d love to hear what you think—your feedback means a lot to us. Reply here to share your thoughts, and if you’ve enjoyed the products, you can leave us a Google review: [Google review link]. Thank you for choosing Good Gut!</blockquote>
+<p>The review link above is a placeholder to replace before using the message.</p>
+</section>
+<section id="production-age"><h2>12. Production dates and ten-day shipping cutoff</h2>
+<p><strong>Important:</strong> Products have a short shelf life. Do not ship any items that are more than ten days old, measured from their actual production date.</p>
+<h3>Current code findings</h3>
+<ul>
+<li>Inventory batches currently store batch codes, quantities, and automatic record-creation/update timestamps. The batch code identifies a year, month, and sequence; it does not identify the exact production day.</li>
+<li>No dedicated production date or sell-by date is currently recorded in the inventory batch model. A record’s creation timestamp is not a reliable substitute for the actual production date.</li>
+<li>The current batch commitment logic does not filter inventory by production age. This finding is based on the code, not an inspection of live inventory records.</li>
+</ul>
+<h3>Requested behavior</h3>
+<ul>
+<li>Require the actual <strong>production date</strong> when adding an inventory batch. Track it per batch so bottles of the same SKU produced on different dates retain their own age.</li>
+<li>Do not allocate, reserve, or commit inventory that is <strong>more than ten days since production</strong> to customer orders.</li>
+<li>Only eligible inventory should count as available to order. Apply this rule alongside the inventory-only ordering option in section 2.</li>
+<li>Recheck age before dispatch: stock that was eligible when committed must not be shipped if it has become more than ten days old while awaiting delivery.</li>
+<li>The cutoff is measured from production, not from the date stock was entered into the system or the date an order was placed.</li>
+</ul>
+<h3>Details to settle before implementation</h3>
+<ul>
+<li>Define the exact ten-day boundary and timezone for date-only production records. The stated requirement excludes stock older than ten days.</li>
+<li>Decide how to enter verified production dates for existing batches and legacy unbatched stock. Stock with an unknown production date must not silently be treated as fresh; agree how to hold it out of allocation until verified.</li>
+<li>Decide how to handle orders whose committed stock becomes ineligible before dispatch, including replacement stock and any delivery impact.</li>
+<li>A separate sell-by date field was raised as a question; the agreed rule is based on production date. Whether to store a derived cutoff date as well remains open.</li>
+</ul>
+</section>
+<section id="spadika-feedback"><h2>13. Spadika feedback</h2>
+<p class="notice">Feedback from <strong>Spadika Jayaraj</strong>, captured in the supplied WhatsApp screenshots of the 19 October 2026 discussion. These are her observations and suggestions about the website she tested then, recorded for review. They are not verified findings about the current website or instructions to implement changes.</p>
+<p>The notes below summarize Spadika’s incoming messages (white bubbles). Outgoing messages (green bubbles) are context only. Overlapping screenshots have been consolidated; repeated quotes are counted once. Cropped text has not been reconstructed.</p>
+<h3>A. Overall clarity and confidence</h3>
+<ul>
+<li>Her initial reaction was that the purchase experience was very confusing. Later, she said the site did not inspire enough trust for a purchase of this size, with contradictory statements and errors that needed a cleanup.</li>
+<li>She could not confidently tell what she was buying from the plan summary.</li>
+<li>She also strongly endorsed the product itself and wanted more people to experience it. Her criticism concerned the website and buying experience.</li>
+</ul>
+<p class="source-note">Sources: screenshots 15 (18:02), 10 (18:12), 4 (18:14), and 1 (20:53).</p>
+<h3>B. Selection does not visibly advance the customer</h3>
+<ul>
+<li>She reported that clicking a pack appeared to do nothing and did not scroll her to the next step.</li>
+<li>She described this as the most confusing part: she selected a pack but saw no apparent response or progression.</li>
+</ul>
+<p class="source-note">Sources: screenshots 5 / 8 (18:02–18:03; duplicate views) and 7 (18:08).</p>
+<h3>C. Prices and fees need an earlier, consistent explanation</h3>
+<ul>
+<li>She saw ₹1,040 per week on the product selection, followed by ₹1,090 for the trial, without an explanation at that point.</li>
+<li>She said the ₹50 charge was only identified as a processing fee after she added her address; delivery was shown as free. She confirmed that the reason for the price increase was explained only later.</li>
+<li>This records a confusing price presentation, not a request from her to change the fee amount or call the processing fee a delivery fee.</li>
+</ul>
+<p class="source-note">Sources: screenshots 5 / 8 (18:02–18:03), 6 (18:04 and the partially visible confirmation at 18:08), and 7 (18:08).</p>
+<h3>D. Pack names, quantities, and order contents are ambiguous</h3>
+<ul>
+<li>She questioned why quantities were stated twice. A “Mixed Set” with quantity 1 followed by individual product quantities made the set look like another SKU in the order.</li>
+<li>She reported selecting radish but seeing both “Spicy Radish” and “Radish”, with quantity 1 and quantity 6, making the contents unclear. The surrounding conversation confirmed this was a two-week plan.</li>
+<li>Her concern was understanding the actual products and quantities being purchased, including the relationship between the pack, weekly bottles, and plan total.</li>
+</ul>
+<p class="source-note">Sources: screenshots 12 (18:09–18:10) and 4 (18:13–18:14).</p>
+<h3>E. Product information and trust markers</h3>
+<ul>
+<li>She liked the general look and feel, but felt the images looked AI-generated and found that off-putting. This is her perception, not confirmation of how the images were made.</li>
+<li>She suggested real customer testimonials, more information about ingredients, and a product detail page for each SKU explaining what it is.</li>
+<li>She wanted information about the person behind the business, the city where it is based, and the areas currently served.</li>
+<li>She suggested looking at Cosmix as an example, believing its audience might be similar to GGH’s.</li>
+<li>She shared Peping’s Lemon Breeze product page as an example of a business she described as selling in bulk while still providing a dedicated page and substantial information for each variant: <a href="https://peping.in/products/fizz-lemon-breeze">Peping product-page reference shared in the chat</a>.</li>
+</ul>
+<p class="source-note">Sources: screenshots 2 / 13 (18:26; overlapping messages) and 3 (18:34). External examples are recorded as her references; their current sites have not been reviewed.</p>
+<h3>F. Familiar shopping and subscription mechanics</h3>
+<ul>
+<li>She recommended a familiar e-commerce flow so customers do not have to learn a new purchase model for this product.</li>
+<li>Her suggested sequence was: <strong>Browse → view product page → add to cart → add address → pay</strong>.</li>
+<li>For subscriptions, she suggested taking inspiration from Amazon’s “subscribe and save” presentation within the cart.</li>
+<li>She regarded this as a considered purchase and felt familiar mechanics and more product information would help.</li>
+</ul>
+<p class="source-note">Sources: screenshots 3 / 11 (18:34–18:38; overlapping messages) and 9 (18:38–18:40).</p>
+<h3>G. Purchase commitment and gradual subscription uptake</h3>
+<ul>
+<li>She felt a minimum order value above ₹1,000 was a substantial ask in India and required thoughtful website design and many trust markers.</li>
+<li>She compared the monthly kanji commitment with other grocery spending, including whey protein, to explain why customers would deliberate over the purchase. This is her assessment, not a verified spending comparison or a new pricing decision.</li>
+<li>She suggested guiding people through a gradual journey: try one product, then a few, then offer an incentive to subscribe.</li>
+</ul>
+<p class="source-note">Sources: screenshots 2 / 13 (18:26), 9 (18:40), and 1 / 14 (19:17; overlapping messages).</p>
+<h3>H. Show the care behind production</h3>
+<ul>
+<li>She suggested using more photos and videos to show the delicate production process and the fresh-brewing aspect of the products.</li>
+<li><strong>Wording caveat:</strong> her historical message used “freshly brewed”. Recording that feedback does not reverse the earlier instruction to remove “freshly brewed” and “brewed to order” from customer-facing copy. Any future copy should respect that instruction.</li>
+</ul>
+<p class="source-note">Sources: screenshots 1 / 14 (19:17; the same message appears in both).</p>
+<details><summary>Screenshot source index (all 15 attachments)</summary>
+<p>Numbers refer to the attachment order in this chat. Filenames identify the original evidence; the screenshots have not been copied into the website or embedded in this document.</p>
+<ol class="source-index">
+<li><code>2f7d56b8-78b3-4d7b-aea3-139cba745356.jpg</code> — gradual uptake, production storytelling, and positive product feedback.</li>
+<li><code>6c4070d1-61dc-4d3c-8db3-09c02ed04e23.jpg</code> — visual impression, product information, trust, and purchase commitment.</li>
+<li><code>6cf7c870-0dad-459c-8c4d-6d10454e9742.jpg</code> — Peping reference and familiar shopping flow.</li>
+<li><code>08b1a751-55cf-4be2-8892-04c6c88199d2.jpg</code> — duplicated quantities and unclear mixed-set contents.</li>
+<li><code>81d92b54-392f-444e-bb4a-5b6436b8c94f.jpg</code> — ₹1,040 / ₹1,090 and no visible scroll response.</li>
+<li><code>30368a03-0791-41af-8217-7def834c12fe.jpg</code> — late explanation of the ₹50 processing fee.</li>
+<li><code>aa94a41a-d6d9-4343-8df3-9d1f1f3396b5.jpg</code> — selection appears inactive; scrolling does not work.</li>
+<li><code>aecb3edf-2ae2-493c-a026-a8c70d24e801.jpg</code> — duplicate of screenshot 5.</li>
+<li><code>b5cb8946-ad66-4402-845c-682047ae5a39.jpg</code> — subscription presentation, considered purchase, familiar mechanics.</li>
+<li><code>b8ecdbcd-f13e-4fb8-a770-60bb5221a22a.jpg</code> — confusion, trust, contradictions, and errors.</li>
+<li><code>bd4f38f2-0504-4c33-a61e-b1faf5950139.jpg</code> — shopping sequence and Amazon subscription reference.</li>
+<li><code>c5a4097d-d558-43a8-bf54-b98eb8daed37.jpg</code> — radish naming and quantity confusion.</li>
+<li><code>dbda8ece-65ce-4975-97c0-0d088de515a9.jpg</code> — overlaps screenshot 2’s visual, information, and trust feedback.</li>
+<li><code>e66ff894-4b32-4a3e-bebf-e5832c958a1b.jpg</code> — overlaps screenshot 1’s gradual uptake and production storytelling feedback.</li>
+<li><code>WhatsApp Image 2026-11-12 at 10.43.49 AM.jpeg</code> — test-request context and her initial reaction that the experience was confusing.</li>
+</ol></details>
+</section>
+<section id="section-8"><h2>Deferred</h2><ul><li>Admin panel simplification was raised and explicitly set aside so the customer flow could be finished first. No general admin redesign is requested in these notes; the specific settings above remain requested.</li><li>Review these notes together before starting implementation.</li></ul></section>
+<section id="version-history"><h2>Version history</h2><ul><li><strong>Version 5 · 18 November 2026:</strong> Added a separate Spadika feedback section summarizing her WhatsApp observations and suggestions, with screenshot references, duplicate consolidation, and a wording caveat. Earlier requirements, including the ten-day cutoff, remain unchanged. <a href="customer-flow-change-notes.v4.html">Read preserved version 4</a>.</li><li><strong>Version 4 · 18 November 2026:</strong> Recorded the production-date requirement and ten-day inventory commitment/shipping cutoff, current code findings, and open details for existing stock and the exact cutoff. <a href="customer-flow-change-notes.v3.html">Read preserved version 3</a>.</li><li><strong>Version 3 · 18 November 2026:</strong> Added the two-hour delivery email arrival estimate, “bag” wording in customer emails, a PDF Tax Invoice after delivery, and a separate manual WhatsApp feedback button with draft message text. <a href="customer-flow-change-notes.v2.html">Read preserved version 2</a>.</li><li><strong>Version 2 · 18 November 2026:</strong> Added mandatory customer email; clarified that customer confirmation/receipt emails should be only a few polished lines; recorded admin notification emails as a separate type, with their detailed changes still to be specified.</li><li><strong>Version 1 · 18 November 2026:</strong> Original discussion notes. <a href="customer-flow-change-notes.v1.html">Read preserved version 1</a>.</li></ul></section></main>
+
+</div>
+
+<footer>Good Gut · Customer flow change notes · Version 5 · 18 November 2026</footer>
+
+</div>
+
+</body>
+
+</html>
+

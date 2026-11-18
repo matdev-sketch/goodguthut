@@ -1,0 +1,168 @@
+<!doctype html>
+
+<html lang="en">
+
+<head>
+
+<meta charset="utf-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Customer flow change notes · Version 3 · Good Gut</title>
+
+<style>
+
+:root { color-scheme: light; --ink:#203b33; --muted:#57675e; --paper:#fffefb; --line:#dde4db; }
+
+* { box-sizing:border-box; }
+
+html { scroll-behavior:smooth; scroll-padding-top:24px; }
+
+body { margin:0; background:#f2f4ee; color:var(--ink); font:16px/1.75 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+
+.wrap { max-width:1120px; margin:auto; padding:56px 28px 72px; }
+
+header { margin-bottom:36px; max-width:820px; }
+
+.eyebrow { font-size:12px; font-weight:700; letter-spacing:.15em; text-transform:uppercase; color:var(--muted); margin:0 0 12px; }
+
+h1 { font-size:clamp(30px,5vw,46px); line-height:1.15; letter-spacing:-.035em; margin:0 0 18px; }
+
+.date { color:var(--muted); font-size:14px; margin:0 0 20px; }
+
+.notice { padding:18px 22px; background:#e6eddf; border-left:4px solid #678259; border-radius:0 10px 10px 0; margin:0; }
+
+.layout { display:grid; grid-template-columns:240px minmax(0,1fr); gap:32px; align-items:start; }
+
+nav { position:sticky; top:24px; padding:8px 0; }
+
+nav h2 { margin:0 0 12px; font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
+
+nav a { display:block; text-decoration:none; font-size:14px; line-height:1.5; padding:9px 12px; margin:3px 0; border-radius:8px; color:var(--muted); }
+
+nav a:hover { background:#e3e9de; color:var(--ink); }
+
+a:focus-visible { outline:3px solid #678259; outline-offset:3px; }
+
+section { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:28px 32px; margin-bottom:20px; }
+
+section:target { border-color:#678259; }
+
+h2 { font-size:21px; line-height:1.35; letter-spacing:-.015em; margin:0 0 18px; }
+
+ul { padding-left:21px; margin:0; }
+
+li { padding-left:5px; margin:0 0 12px; }
+
+li:last-child { margin-bottom:0; }
+
+li::marker { color:#7b926c; }
+
+strong { font-weight:700; }
+h3 { font-size:16px; margin:24px 0 12px; }
+blockquote { margin:0; padding:18px 22px; border-left:3px solid #7b926c; background:#f2f4ee; border-radius:0 8px 8px 0; }
+
+footer { margin-top:24px; color:var(--muted); font-size:13px; text-align:right; }
+
+@media(max-width:760px) { .wrap { padding:32px 18px 40px; } .layout { grid-template-columns:1fr; gap:20px; } nav { position:static; border-bottom:1px solid var(--line); padding:0 0 20px; } nav a { padding:6px 0; } section { padding:24px 22px; } }
+
+@media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+
+@media print { body { background:white; font-size:11pt; color:#111; } .wrap { max-width:none; padding:0; } nav,footer { display:none; } .layout { display:block; } section { border:0; border-radius:0; padding:12px 0; margin:0; break-inside:avoid; } header { margin-bottom:12px; } h1 { font-size:28pt; } .notice { background:none; border-color:#777; } }
+
+</style>
+
+</head>
+
+<body>
+
+<div class="wrap">
+
+<header>
+
+<p class="eyebrow">Good Gut · Planning notes</p>
+
+<h1>Customer flow change notes</h1>
+
+<p class="date">Version 3 · Updated: 18 November 2026 · <a href="customer-flow-change-notes.v2.html">View version 2</a> · <a href="customer-flow-change-notes.v1.html">View version 1</a></p>
+
+<p class="notice">These notes capture requested changes from a joint discussion. They are a planning record only; no implementation is authorized by this document. Unresolved details are listed below for later confirmation.</p>
+
+</header>
+
+<div class="layout">
+
+<nav aria-label="Contents"><h2>Contents</h2><a href="#section-1">1. Configurable maximum quantity per SKU</a>
+
+<a href="#section-2">2. Option to limit orders to available inventory</a>
+
+<a href="#section-3">3. Subscription quantities and minimums</a>
+
+<a href="#section-4">4. Delivery wording and date selection</a>
+
+<a href="#section-5">5. Checkout presentation and fees</a>
+
+<a href="#section-6">6. Mandatory email and order update messaging</a>
+
+<a href="#section-7">7. Customer confirmation / receipt emails</a>
+
+<a href="#admin-emails">8. Admin panel notification emails</a>
+<a href="#arrival">9. Delivery email arrival estimate</a>
+<a href="#tax-invoice">10. PDF tax invoice</a>
+<a href="#feedback">11. Manual WhatsApp feedback request</a>
+<a href="#section-8">Deferred</a>
+<a href="#version-history">Version history</a></nav>
+
+<main><section id="section-1"><h2>1. Configurable maximum quantity per SKU</h2><ul><li>Replace the current overall maximum of 24 bottles with a maximum quantity per SKU.</li><li>Make the maximum configurable in the admin panel.</li><li>The exact maximum is still to be confirmed; do not assume 24 is the intended per-SKU maximum.</li><li>Confirm whether each SKU should have its own setting or whether one admin setting should apply to every SKU.</li></ul></section>
+
+<section id="section-2"><h2>2. Option to limit orders to available inventory</h2><ul><li>Add an admin option to prevent orders from creating additional production requirements when inventory is insufficient.</li><li>Example: with eight Kokum Carrot Kanji bottles available, an order for ten currently commits eight from inventory and requests production of two more. When inventory-only ordering is enabled, those extra two must not be ordered or sent for production.</li><li>Limit the quantity a customer can order to available inventory. Show “Out of stock” when no orderable inventory remains.</li><li>The discussion later favored showing inventory only. Confirm whether inventory-only ordering should be the default and whether this option is configured per SKU or for the whole shop.</li></ul></section>
+
+<section id="section-3"><h2>3. Subscription quantities and minimums</h2><ul><li>Remove the fixed four-bottle minimum for subscriptions.</li><li>Allow the subscription minimum to be configured in admin rather than enforced as a hardcoded value.</li><li>A three-bottle subscription should be possible when the configured minimum permits it.</li><li>The discussion also stated that the minimum of four for one-time orders had already been removed. Verify the current behavior before treating that as additional implementation work.</li></ul></section>
+
+<section id="section-4"><h2>4. Delivery wording and date selection</h2><ul><li>Show a delivery estimate of <strong>4–5 working days</strong> instead of a specific calendar date such as 24 November.</li><li>Remove the customer&#x27;s option to choose or change the delivery date.</li><li>Remove the extra “Delivery takes four to five working days” text from the contact/address step (name, address, phone number, and email). Keep the estimate in the appropriate delivery summary without duplicating it in that step.</li><li>Interpretation to confirm: the spoken transcript&#x27;s “45 working days” means “4–5 working days,” consistent with the later explicit wording.</li></ul></section>
+
+<section id="section-5"><h2>5. Checkout presentation and fees</h2><ul><li>Make the discount-code text/control smaller, prettier, and less visually imposing.</li><li>Keep the small cart fee for orders below four bottles: three bottles or fewer incur the fee; four or more do not.</li><li>Confirm how this fee applies to subscriptions now that three-bottle subscriptions should be possible.</li><li>Delivery-fee pricing remains open for discussion. No new amount or pricing rule was agreed.</li></ul></section>
+
+<section id="section-6"><h2>6. Mandatory email and order update messaging</h2><ul><li><strong>Make the customer email field mandatory instead of optional.</strong></li><li>Hide the message “We have sent a fresh update link to your new email address” when no email address has been entered.</li><li>Do not show a sent-email confirmation when there is no destination email address.</li></ul></section>
+
+<section id="section-7"><h2>7. Customer confirmation / receipt emails</h2><ul><li>Replace “What’s in your set” with <strong>“What’s in your bag”</strong> in customer emails. Use “bag” rather than “set” for the customer’s order contents.</li><li>Keep customer confirmation/receipt emails polished and concise: just a few clear lines, with simple, tasteful formatting.</li><li>Use a simple, warm opening such as “Thanks for choosing Good Gut!” and clearly communicate that the order is confirmed.</li><li>For unpaid / never-collect / promo orders, remove the fee/payment section and omit amounts from the email. Confirm the exact order statuses covered before implementing the condition.</li><li>Keep delivery information clear and prominent. The final spoken remarks about exactly which delivery details should remain were incomplete and need confirmation.</li><li>An explanation of a confirmation-related item was requested, but the transcript does not identify the item clearly enough to specify a change. Clarify it before implementation.</li></ul></section>
+
+<section id="admin-emails"><h2>8. Admin panel notification emails</h2><ul><li>Treat admin panel notification emails as a separate email type from customer confirmation/receipt emails.</li><li>Specific changes to the admin notification email content or design have not yet been specified.</li></ul></section>
+<section id="arrival"><h2>9. Delivery email arrival estimate</h2><ul>
+<li>Set the estimated arrival to <strong>two hours from the time the delivery email is sent</strong>.</li>
+<li>If an approximate delivery duration is currently hardcoded as one hour in a manual delivery flow, change that duration to two hours.</li>
+<li>This is the arrival estimate for a delivery already going out. The earlier 4–5 working days estimate for order fulfilment remains a separate requirement.</li>
+<li>The spoken reference to “manual referral delivery addresses” was unclear; confirm which manual delivery flow or template this refers to before implementing.</li>
+</ul></section>
+<section id="tax-invoice"><h2>10. PDF tax invoice</h2><ul>
+<li>When an order is marked delivered, generate a proper <strong>PDF document</strong> for its invoice and make it available to the customer.</li>
+<li>Label the document <strong>“Tax Invoice”</strong>, rather than just “Invoice”.</li>
+<li>Create a polished, structured invoice format containing all important order and invoice information. The final template has not yet been agreed.</li>
+<li>Suggested fields for the template review: business and customer details, invoice number and date, order reference, item descriptions, quantities, prices, discounts, fees, applicable tax details, totals, and payment status. Confirm the final fields and tax treatment before implementation.</li>
+<li>The PDF must be an actual customer-accessible document. Whether to attach it to an email, provide a download link, or both remains to be confirmed.</li>
+</ul></section>
+<section id="feedback"><h2>11. Manual WhatsApp feedback request</h2><ul>
+<li>Add a <strong>“Request feedback”</strong> button alongside “Mark as delivered” in admin order management. Make this action available for all orders, including manually created orders.</li>
+<li>Keep feedback requests manual for now. Do not automatically request feedback when an order is placed or marked delivered.</li>
+<li>Follow the existing WhatsApp handoff used by “Mark as delivered”: open WhatsApp addressed to the customer with the feedback message prefilled for the admin to send.</li>
+<li>The feedback button sends no email. It is a separate action and should not mark the order delivered again or repeat other delivery actions.</li>
+<li>Include a Google review link in the WhatsApp message. The actual review URL still needs to be supplied.</li>
+<li>Hardcode the feedback message initially; it can be edited in the code later. An admin message editor is not requested at this stage.</li>
+</ul>
+<h3>Suggested WhatsApp message</h3>
+<blockquote>Hi! We hope you’re enjoying your Good Gut goodies. We’d love to hear what you think—your feedback means a lot to us. Reply here to share your thoughts, and if you’ve enjoyed the products, you can leave us a Google review: [Google review link]. Thank you for choosing Good Gut!</blockquote>
+<p>The review link above is a placeholder to replace before using the message.</p>
+</section>
+<section id="section-8"><h2>Deferred</h2><ul><li>Admin panel simplification was raised and explicitly set aside so the customer flow could be finished first. No general admin redesign is requested in these notes; the specific settings above remain requested.</li><li>Review these notes together before starting implementation.</li></ul></section>
+<section id="version-history"><h2>Version history</h2><ul><li><strong>Version 3 · 18 November 2026:</strong> Added the two-hour delivery email arrival estimate, “bag” wording in customer emails, a PDF Tax Invoice after delivery, and a separate manual WhatsApp feedback button with draft message text. <a href="customer-flow-change-notes.v2.html">Read preserved version 2</a>.</li><li><strong>Version 2 · 18 November 2026:</strong> Added mandatory customer email; clarified that customer confirmation/receipt emails should be only a few polished lines; recorded admin notification emails as a separate type, with their detailed changes still to be specified.</li><li><strong>Version 1 · 18 November 2026:</strong> Original discussion notes. <a href="customer-flow-change-notes.v1.html">Read preserved version 1</a>.</li></ul></section></main>
+
+</div>
+
+<footer>Good Gut · Customer flow change notes · Version 3 · 18 November 2026</footer>
+
+</div>
+
+</body>
+
+</html>
+
