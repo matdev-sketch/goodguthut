@@ -15,10 +15,12 @@ export default function UnifiedOrderCheckout({
   availableStartDates = [],
   defaultStartDate = "",
   currency = "INR",
+  enableAdminPaymentOptions = false,
 }) {
   return (
     <div>
       <SubscriptionForm
+        enableAdminPaymentOptions={enableAdminPaymentOptions}
         catalogItems={catalogItems}
         comboOptions={comboOptions}
         deliveryWindowId={deliveryWindowId}

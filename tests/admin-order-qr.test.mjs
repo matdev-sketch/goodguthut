@@ -228,7 +228,7 @@ test("admin can create a prepaid subscription with QR or manual payment", async 
   assert.match(pendingResponse.body.message, /Collect the full payment before deliveries begin/);
 });
 
-test("collect-later admin subscription becomes active and commits every reserved week when marked paid", async () => {
+test("collect-later admin subscription becomes active and releases legacy stock holds for fresh production when marked paid", async () => {
   const order = {
     id: "subscription-order", source: "admin", mode: "recurring", paymentType: "one_time",
     durationWeeks: 4, status: "payment_pending", payment: { provider: "manual", status: "pending" },
@@ -238,11 +238,25 @@ test("collect-later admin subscription becomes active and commits every reserved
     },
     save: async () => {},
   };
+  let reserved = 24;
+  let releaseMovements = 0;
   const session = { withTransaction: async callback => callback(), endSession: async () => {} };
   const { markManualOrderPaid } = load("../libs/inventory.js", {
     mongoose: { startSession: async () => session },
     OrderPlan: { findById: () => ({ session: async () => order }) },
-    Sku: { find: () => ({ session: async () => [] }), findOne: () => ({ session: async () => null }) },
+    Sku: {
+      findOneAndUpdate: async (query, update) => {
+        assert.equal(query.sku, "KANJI");
+        assert.equal(update.$inc.inventoryReserved, -24);
+        reserved += update.$inc.inventoryReserved;
+        return { inventoryOnHand: 24, inventoryReserved: reserved };
+      },
+    },
+    InventoryMovement: { create: async ([movement]) => {
+      assert.equal(movement.type, "reservation_released");
+      assert.equal(movement.reservedDelta, -24);
+      releaseMovements++;
+    } },
   }, ["markManualOrderPaid"]);
   order.source = "landing";
   await assert.rejects(markManualOrderPaid({ orderPlanId: order.id }), { code: "INVALID_INVENTORY_ACTION" });
@@ -252,9 +266,12 @@ test("collect-later admin subscription becomes active and commits every reserved
   assert.equal(paid.payment.status, "paid");
   assert.equal(paid.payment.paidCount, 4);
   assert.equal(paid.payment.remainingCount, 0);
-  assert.equal(paid.inventory.status, "committed");
-  assert.equal(paid.inventory.committedCycles, 4);
-  assert.equal(paid.inventory.items[0].committedQuantity, 24);
+  assert.equal(paid.inventory.status, "not_tracked");
+  assert.equal(paid.inventory.fulfillmentPolicy, "fresh_batch");
+  assert.equal(reserved, 0);
+  assert.equal(releaseMovements, 1);
+  assert.equal(paid.inventory.committedCycles, 0);
+  assert.equal(paid.inventory.items[0].committedQuantity, 0);
   assert.equal(paid.inventory.items[0].reservedQuantity, 0);
   await assert.rejects(markManualOrderPaid({ orderPlanId: order.id }), { code: "INVALID_INVENTORY_ACTION" });
 });
@@ -270,6 +287,28 @@ test("public one-time checkout continues to create the original Razorpay checkou
   assert.equal(fixture.state.allowMissingEmail, false);
   assert.equal(fixture.state.reservation.orderPayload.source, "landing");
 });
+
+for (const action of ["collect_later", "never_collect"]) {
+  test(`manual ${action} requires admin and confirms without requesting payment`, async () => {
+    const fixture = creationFixture();
+    fixture.state.body = { mode: "one_time", manualWithoutPayment: true, manualPaymentAction: action };
+    fixture.state.admin = false;
+    assert.equal((await fixture.POST({})).status, 403);
+    assert.equal(fixture.state.reservation, undefined);
+    fixture.state.admin = true;
+    const response = await fixture.POST({});
+    assert.equal(response.status, 200);
+    assert.equal(response.body.orderPlan.status, "confirmed");
+    assert.equal(response.body.orderPlan.payment.provider, "manual");
+    assert.equal(response.body.orderPlan.payment.status, action === "collect_later" ? "pending" : "not_required");
+    assert.equal(response.body.requiresPaymentSetup, false);
+    assert.equal(fixture.state.qrCalls, 0);
+    assert.equal(fixture.state.checkoutCalls, 0);
+    assert.equal(fixture.state.reservation.expiresAt, null);
+    assert.equal(fixture.state.reservation.commitImmediately, action === "never_collect");
+    assert.equal(fixture.state.reservation.orderPayload.source, "admin");
+  });
+}
 
 test("QR status and cancellation endpoints deny non-admins before accessing an order", async () => {
   let admin = false;

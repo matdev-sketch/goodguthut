@@ -47,6 +47,15 @@ const partsToDateKey = (parts = []) => {
   return `${lookup.year}-${lookup.month}-${lookup.day}`;
 };
 
+// Settings cap their editable lead time at 30 days; individual products may
+// need longer. Such products must have no dates in a shorter booking window.
+const getRequiredLeadDays = (value) => {
+  const normalized = Number(value);
+  return Number.isFinite(normalized)
+    ? Math.max(0, Math.ceil(normalized))
+    : DEFAULT_SUBSCRIPTION_MINIMUM_LEAD_DAYS;
+};
+
 export const sanitizeMinimumLeadDays = (value) => {
   const normalized = Number(value);
 
@@ -74,7 +83,8 @@ export const parseDateKeyToIstDate = (
     return null;
   }
 
-  return new Date(`${normalized}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00${IST_OFFSET}`);
+  const date = new Date(`${normalized}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00${IST_OFFSET}`);
+  return !Number.isNaN(date.getTime()) && getDateKeyInIndia(date) === normalized ? date : null;
 };
 
 export const addDaysToDateKey = (dateKey = "", days = 0) => {
@@ -122,7 +132,7 @@ export const isValidSubscriptionStartDate = ({
     return false;
   }
 
-  const threshold = new Date(new Date(now).getTime() + sanitizeMinimumLeadDays(minimumLeadDays) * DAY_MS);
+  const threshold = new Date(new Date(now).getTime() + getRequiredLeadDays(minimumLeadDays) * DAY_MS);
   const latestAllowed = new Date(new Date(now).getTime() + Number(windowDays || 0) * DAY_MS);
 
   return scheduledAt.getTime() >= threshold.getTime() && scheduledAt.getTime() <= latestAllowed.getTime();
@@ -140,7 +150,7 @@ export const listAvailableSubscriptionStartDates = ({
     return [];
   }
 
-  const threshold = new Date(new Date(now).getTime() + sanitizeMinimumLeadDays(minimumLeadDays) * DAY_MS);
+  const threshold = new Date(new Date(now).getTime() + getRequiredLeadDays(minimumLeadDays) * DAY_MS);
   const latestAllowed = new Date(new Date(now).getTime() + Number(windowDays || 0) * DAY_MS);
   const earliestDateKey = getDateKeyInIndia(threshold);
   const latestDateKey = getDateKeyInIndia(latestAllowed);

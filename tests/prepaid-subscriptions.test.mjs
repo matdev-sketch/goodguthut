@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 const importSource = (path) => import(`data:text/javascript;base64,${Buffer.from(readFileSync(new URL(path, import.meta.url), "utf8")).toString("base64")}`);
 const pricing = await importSource("../libs/prepaid-subscriptions.js");
 const subscriptions = await importSource("../libs/subscriptions.js");
+const delivery = await importSource("../libs/order-delivery.js");
 const catalog = [80, 100, 120].map((unitPrice, index) => ({ sku: `KANJI-${index}`, name: `Kanji ${index}`, category: "kanji", status: "active", unitPrice }));
 const mixed = catalog.map((item) => ({ ...item, quantity: 2 }));
 
@@ -36,23 +37,30 @@ test("mixed box uses two each of active kanjis and single boxes use six", () => 
 test("server rejects duplicate, fractional, unavailable, and incorrect boxes", () => {
   pricing.assertSubscriptionBox(mixed, catalog, 4);
   pricing.assertSubscriptionBox([{ ...catalog[0], quantity: 6 }], catalog, 2);
-  for (const items of [mixed.slice(0, 2), [{ ...catalog[0], quantity: 3 }, { ...catalog[0], quantity: 3 }], [{ ...catalog[0], quantity: 2.5 }, { ...catalog[1], quantity: 3.5 }], [{ sku: "SPARKLE", quantity: 6 }], [{ ...catalog[0], quantity: 3 }, { ...catalog[1], quantity: 3 }]]) {
+  for (const items of [mixed.slice(0, 2), [{ ...catalog[0], quantity: 3 }, { ...catalog[0], quantity: 3 }], [{ ...catalog[0], quantity: 2.5 }, { ...catalog[1], quantity: 3.5 }], [{ sku: "SPARKLE", quantity: 6 }], [{ ...catalog[0], quantity: 7 }], [{ ...catalog[0], quantity: 0 }, { ...catalog[1], quantity: 6 }]]) {
     assert.throws(() => pricing.assertSubscriptionBox(items, catalog, 2));
   }
-  pricing.assertSubscriptionBox([{ ...catalog[0], quantity: 3 }, { ...catalog[1], quantity: 3 }], catalog, 1);
+});
+
+test("every prepaid duration accepts the customer's own six-bottle mix", () => {
+  for (const weeks of pricing.PREPAID_SUBSCRIPTION_WEEKS) {
+    pricing.assertSubscriptionBox([{ ...catalog[0], quantity: 3 }, { ...catalog[1], quantity: 3 }], catalog, weeks);
+    pricing.assertSubscriptionBox([{ ...catalog[0], quantity: 1 }, { ...catalog[1], quantity: 4 }, { ...catalog[2], quantity: 1 }], catalog, weeks);
+    assert.throws(() => pricing.assertSubscriptionBox([{ sku: "ARCHIVED", quantity: 6 }], [...catalog, { sku: "ARCHIVED", category: "kanji", status: "archived" }], weeks));
+  }
 });
 
 test("ready-to-go sets offered for prepaid plans must match a valid six-bottle kanji box", () => {
   const combos = [
     { id: "mixed", status: "active", items: mixed },
     { id: "single", status: "active", items: [{ sku: catalog[0].sku, quantity: 6 }] },
-    { id: "trial-only", status: "active", items: [{ sku: catalog[0].sku, quantity: 3 }, { sku: catalog[1].sku, quantity: 3 }] },
+    { id: "custom-mix", status: "active", items: [{ sku: catalog[0].sku, quantity: 3 }, { sku: catalog[1].sku, quantity: 3 }] },
     { id: "short", status: "active", items: [{ sku: catalog[0].sku, quantity: 4 }] },
     { id: "non-kanji", status: "active", items: [{ sku: "SPARKLE", quantity: 6 }] },
     { id: "archived", status: "archived", items: mixed },
   ];
-  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 4).map((combo) => combo.id), ["mixed", "single"]);
-  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 1).map((combo) => combo.id), ["mixed", "single", "trial-only"]);
+  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 4).map((combo) => combo.id), ["mixed", "single", "custom-mix"]);
+  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 1).map((combo) => combo.id), ["mixed", "single", "custom-mix"]);
 });
 
 test("weekly delivery count matches plans and legacy durations remain readable", () => {
@@ -85,7 +93,7 @@ const loadWithDependencies = (path, dependencies, exports) => {
 test("request uses trusted SKU prices, preserves weekly items, and charges entire plan", async () => {
   const body = { name: "Test Customer", email: "test@example.com", phone: "9999999999", address: "Test address", cadence: "weekly", durationWeeks: 4, discountCode: "TRAYA", startDate: "2026-10-09", items: mixed.map((item) => ({ ...item, unitPrice: 1 })) };
   const deps = {
-    ...pricing, ...subscriptions, connectMongo: async () => {},
+    ...pricing, ...subscriptions, ...delivery, connectMongo: async () => {},
     listSkuCatalog: async () => catalog, listSubscriptionCombos: async () => [], hydrateSubscriptionCombo: (item) => item,
     getSubscriptionSettings: async () => ({ deliveryDaysOfWeek: ["friday"], minimumLeadDays: 0 }), getSettingsCategoryLeadTimes: () => ({}),
     getEffectiveSkuLeadTimeDays: () => 0, getSkuMap: (items) => new Map(items.map((item) => [item.sku, item])),
@@ -105,6 +113,22 @@ test("request uses trusted SKU prices, preserves weekly items, and charges entir
   assert.equal(result.subtotal, 2400);
   assert.equal(result.totalQuantity, 6);
   assert.deepEqual(result.items.map((item) => item.unitPrice), [80, 100, 120]);
+  const customMix = await buildSubscriptionRequest({
+    ...body,
+    discountCode: "",
+    items: [{ sku: catalog[0].sku, quantity: 3 }, { sku: catalog[1].sku, quantity: 3 }],
+  }, { prepaid: true });
+  assert.deepEqual(customMix.items.map((item) => item.quantity), [3, 3]);
+  assert.equal(customMix.subtotal, 2160);
+  assert.equal(customMix.total, 2210);
+  await assert.rejects(buildSubscriptionRequest({
+    ...body,
+    items: [{ sku: catalog[0].sku, quantity: 2.5 }, { sku: catalog[1].sku, quantity: 3.5 }],
+  }, { prepaid: true }));
+  await assert.rejects(buildSubscriptionRequest({
+    ...body,
+    items: [{ sku: catalog[0].sku, quantity: 3 }, { sku: catalog[0].sku, quantity: 3 }],
+  }, { prepaid: true }));
   await assert.rejects(buildSubscriptionRequest({ ...body, durationWeeks: 3 }, { prepaid: true }));
   await assert.rejects(buildSubscriptionRequest({ ...body, cadence: "monthly" }, { prepaid: true }));
   await assert.rejects(buildSubscriptionRequest({ ...body, email: "" }, { prepaid: true }));
@@ -158,7 +182,7 @@ test("renewal job claims once, retries failures, and selects paid plans near exp
   assert.deepEqual(capturedFilter.subscriptionEndDate, { $gte: "2026-10-07", $lte: "2026-10-10" });
 });
 
-test("creation uses a single Razorpay order and reserves all weekly deliveries", async () => {
+test("creation uses a single Razorpay order and preserves the weekly delivery count", async () => {
   let reservation;
   let paymentRequest;
   const quote = { mode: "recurring", paymentType: "one_time", name: "Test", email: "test@example.com", cadence: "weekly", durationWeeks: 4, startDate: "2026-10-09", firstDeliveryDate: "2026-10-09", items: mixed, total: 2210, ...pricing.calculatePrepaidSubscriptionPrice({ weeklySubtotal: 600, durationWeeks: 4, code: "TRAYA" }) };
@@ -187,7 +211,7 @@ test("creation uses a single Razorpay order and reserves all weekly deliveries",
   assert.equal((await unavailable.POST({})).status, 503);
 });
 
-test("payment callback rejects wrong orders and uncaptured payments, then confirms prepaid inventory", async () => {
+test("payment callback rejects wrong orders and uncaptured payments, then confirms prepaid fulfillment", async () => {
   let committed = 0;
   let captured = false;
   let callbackOrder = "wrong_order";

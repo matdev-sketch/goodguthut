@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -16,18 +16,16 @@ const whatsappHref = `https://wa.me/${SUPPORT_PHONE_WHATSAPP}?text=${encodeURICo
 )}`;
 
 const publicLinks = [
-  { href: "/#products", label: "Products" },
-  { href: SUBSCRIPTION_HREF, label: "Subscriptions" },
-  { href: "/track-order", label: "Track Order" },
-  { href: "/blog", label: "Learn" },
-  { href: "/#about", label: "About Us" },
-  { href: "/#contact", label: "Contact" },
+  { href: "/#products", label: "Shop ferments" },
+  { href: "/#how-it-works", label: "How it works" },
+  { href: "/track-order", label: "Track order" },
 ];
 
 export default function SiteChrome({ children }) {
   const pathname = usePathname();
   const { data: session, status } = useSession();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menuButtonRef = useRef(null);
   const showAdminLink = Boolean(session?.user?.isAdmin);
   const showLogout = status === "authenticated";
   const closeMenu = () => setIsMenuOpen(false);
@@ -45,6 +43,17 @@ export default function SiteChrome({ children }) {
     }
     window.requestAnimationFrame(() => checkout.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
+
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setIsMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isMenuOpen]);
 
   return (
     <div className="flex min-h-screen min-w-0 flex-col bg-base-200">
@@ -65,11 +74,8 @@ export default function SiteChrome({ children }) {
                 height={40}
                 className="h-10 w-10 rounded-full object-cover"
               />
-              <span className="hidden whitespace-nowrap text-sm font-bold uppercase tracking-[0.18em] text-primary xl:inline">
-                The Good Gut Hut
-              </span>
-              <span className="hidden whitespace-nowrap text-sm font-bold uppercase tracking-[0.18em] text-primary lg:inline xl:hidden">
-                GGH
+              <span className="whitespace-nowrap text-sm font-bold tracking-tight text-primary sm:text-base">
+                Good Gut Hut
               </span>
             </Link>
           </div>
@@ -95,9 +101,9 @@ export default function SiteChrome({ children }) {
             >
               WhatsApp
             </a>
-            <a href={SUBSCRIPTION_HREF} className="btn btn-sm btn-primary min-h-11" onClick={handleSubscriptionClick}>
-              Subscribe
-            </a>
+            <Link href="/#order-flow" className="btn btn-sm btn-primary min-h-11">
+              Your bag
+            </Link>
             {showAdminLink && (
               <Link
                 href="/admin"
@@ -117,7 +123,11 @@ export default function SiteChrome({ children }) {
             )}
           </div>
 
+          <Link href="/#order-flow" className="ml-auto flex min-h-11 items-center px-2 text-sm font-semibold text-primary md:hidden" onClick={closeMenu}>
+            Bag
+          </Link>
           <button
+            ref={menuButtonRef}
             type="button"
             className="btn btn-sm min-h-11 min-w-[72px] border-[#d1c4b0] bg-[#fffdf8] text-[#355a45] xl:hidden"
             onClick={() => setIsMenuOpen((current) => !current)}
@@ -149,9 +159,9 @@ export default function SiteChrome({ children }) {
               >
                 WhatsApp
               </a>
-              <a href={SUBSCRIPTION_HREF} className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={handleSubscriptionClick}>
-                Subscribe
-              </a>
+              <Link href="/#order-flow" className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
+                Your bag
+              </Link>
               {showAdminLink && (
                 <Link href="/admin" className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
                   Admin
@@ -207,9 +217,9 @@ export default function SiteChrome({ children }) {
               <Link href="/#products" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
                 Products
               </Link>
-              <a href={SUBSCRIPTION_HREF} className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0" onClick={handleSubscriptionClick}>
-                Subscriptions
-              </a>
+              <Link href="/#how-it-works" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
+                How it works
+              </Link>
               <Link href="/track-order" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
                 Track Order
               </Link>

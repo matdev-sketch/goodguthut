@@ -126,7 +126,7 @@ const getRouteStopTypeLabel = (stop = {}) => {
   }
 
   if (stop.routeSource === "order_plan") {
-    return stop.mode === "recurring" ? "Recurring order" : "One-time order";
+    return stop.mode === "recurring" ? "Subscription" : "One-time order";
   }
 
   return "Subscription";
@@ -376,7 +376,7 @@ export default function AdminSubscriptionRoutePlanner({
         <div>
           <h2 className="text-lg font-semibold">Upcoming delivery runs</h2>
           <p className="text-sm opacity-70">
-            Committed delivery runs are recalculated automatically when deliveries change.
+            Subscriptions and one-time orders travel together. Runs update automatically when deliveries change.
           </p>
         </div>
         <div className="badge badge-outline">

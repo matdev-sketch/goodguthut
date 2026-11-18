@@ -22,7 +22,11 @@ import {
   sanitizeSubscriptionItems,
 } from "@/libs/subscription-request";
 import { getSkuMap } from "@/libs/sku-catalog";
-import { getDefaultSubscriptionStartDate } from "@/libs/subscription-schedule";
+import {
+  getDefaultSubscriptionStartDate,
+  isValidSubscriptionStartDate,
+} from "@/libs/subscription-schedule";
+import { getOrderMinimumLeadDays } from "@/libs/order-delivery";
 import { MAX_TOTAL_QTY, ONE_TIME_MIN_TOTAL_QTY } from "@/libs/order-quantity";
 import { calculateSmallCartFee } from "@/libs/cart-fee";
 
@@ -36,6 +40,7 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
   const selectionMode = body.selectionMode === "combo" ? "combo" : "custom";
   const comboId = String(body.comboId || "").trim();
   const requestItems = sanitizeSubscriptionItems(body.items);
+  const requestedStartDate = String(body.startDate || "").trim();
 
   if (!name || !isValidName(name)) {
     throw new Error("Enter a valid name.");
@@ -76,7 +81,7 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
     deliveryBands,
     freeDeliveryThreshold,
     deliveryDaysOfWeek,
-    minimumLeadDays,
+    minimumLeadDays: configuredMinimumLeadDays,
     currency,
   } = await getSubscriptionSetupContext();
   const skuMap = getSkuMap(skuCatalog);
@@ -142,13 +147,22 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
     throw new Error("Orders are not available until delivery days are configured.");
   }
 
-  const startDate = getDefaultSubscriptionStartDate({
+  const minimumLeadDays = getOrderMinimumLeadDays({
+    items,
+    catalogItems: skuCatalog,
+    minimumLeadDays: configuredMinimumLeadDays,
+  });
+  const startDate = requestedStartDate || getDefaultSubscriptionStartDate({
     deliveryDaysOfWeek,
     minimumLeadDays,
   });
 
   if (!startDate) {
     throw new Error("There are no delivery dates available in the next 30 days.");
+  }
+
+  if (!isValidSubscriptionStartDate({ startDate, deliveryDaysOfWeek, minimumLeadDays })) {
+    throw new Error("Choose a valid delivery date within the next 30 days that allows time for your selected products.");
   }
 
   let deliveryFee = 0;

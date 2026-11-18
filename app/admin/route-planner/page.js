@@ -67,7 +67,7 @@ export default async function AdminRoutePlannerPage() {
           <div>
             <h1 className="text-3xl font-bold">Route Planner</h1>
             <p className="mt-2 opacity-75">
-              Review delivery batches and subscription route runs in one place.
+              Subscriptions and one-time orders share a delivery run on each scheduled date.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-3">
@@ -76,15 +76,22 @@ export default async function AdminRoutePlannerPage() {
           </div>
         </div>
 
-        <AdminDeliveryRoutePlanner
-          initialWindows={preorderWindows}
-          initialPreorders={legacyPreorders}
-        />
-
         <AdminSubscriptionRoutePlanner
           initialRouteSnapshots={allDeliveryRouteSnapshots}
           currency={currency}
         />
+
+        {legacyPreorders.length > 0 && (
+          <details className="rounded-2xl bg-base-100 p-5 shadow-md">
+            <summary className="cursor-pointer font-semibold">Legacy preorder batches</summary>
+            <div className="mt-4">
+              <AdminDeliveryRoutePlanner
+                initialWindows={preorderWindows}
+                initialPreorders={legacyPreorders}
+              />
+            </div>
+          </details>
+        )}
       </div>
     </main>
   );

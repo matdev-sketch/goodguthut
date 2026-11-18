@@ -17,14 +17,11 @@ export const getKanjiSubscriptionBoxes = (catalog = []) => {
   return boxes;
 };
 
-export const assertSubscriptionBox = (items = [], catalog = [], durationWeeks = 0) => {
+export const assertSubscriptionBox = (items = [], catalog = []) => {
   const variants = new Set(catalog.filter((item) => item.status === "active" && item.category === "kanji").map((item) => item.sku));
   const skus = new Set(items.map((item) => item.sku));
   if (!items.length || skus.size !== items.length || items.some((item) => !variants.has(item.sku) || !Number.isInteger(item.quantity) || item.quantity <= 0) || items.reduce((sum, item) => sum + item.quantity, 0) !== 6) {
     throw new Error("Subscriptions require exactly six bottles of active kanji variants per week.");
-  }
-  if (Number(durationWeeks) !== 1 && !getKanjiSubscriptionBoxes(catalog).some((box) => box.items.length === items.length && box.items.every((expected) => items.some((item) => item.sku === expected.sku && item.quantity === expected.quantity)))) {
-    throw new Error("Subscriptions require a mixed six-bottle set or six bottles of a single variant.");
   }
 };
 

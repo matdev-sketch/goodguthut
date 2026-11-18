@@ -1,4 +1,5 @@
 import { assertSubscriptionBox, calculatePrepaidSubscriptionPrice } from "@/libs/prepaid-subscriptions";
+import { getOrderMinimumLeadDays } from "@/libs/order-delivery";
 import connectMongo from "@/libs/mongoose";
 import { calculateDeliveryQuote } from "@/libs/delivery";
 import { getPlaceDetails } from "@/libs/places";
@@ -185,7 +186,7 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     deliveryBands,
     freeDeliveryThreshold,
     deliveryDaysOfWeek,
-    minimumLeadDays,
+    minimumLeadDays: configuredMinimumLeadDays,
     recurringMinTotalQuantity,
     currency,
   } = await getSubscriptionSetupContext();
@@ -251,6 +252,11 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     throw new Error("Subscriptions are not available until delivery days are configured.");
   }
 
+  const minimumLeadDays = getOrderMinimumLeadDays({
+    items,
+    catalogItems: skuCatalog,
+    minimumLeadDays: configuredMinimumLeadDays,
+  });
   const startDate =
     requestedStartDate ||
     getDefaultSubscriptionStartDate({

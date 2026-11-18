@@ -368,6 +368,11 @@ const orderPlanInventoryShortfallSchema = mongoose.Schema(
 
 const orderPlanInventorySchema = mongoose.Schema(
   {
+    fulfillmentPolicy: {
+      type: String,
+      enum: ["", "inventory_first", "fresh_batch"],
+      default: "",
+    },
     status: {
       type: String,
       enum: [

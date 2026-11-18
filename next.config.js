@@ -10,6 +10,7 @@ const nextConfig = {
       "pbs.twimg.com",
       "images.unsplash.com",
       "logos-world.net",
+      "lyibwsv49t2szell.public.blob.vercel-storage.com",
     ],
   },
 };

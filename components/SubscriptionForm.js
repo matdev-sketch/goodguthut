@@ -4,6 +4,8 @@ import { assertSubscriptionBox, calculatePrepaidSubscriptionPrice, getEligiblePr
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import AdminOrderQrPayment from "@/components/AdminOrderQrPayment";
+import OrderShop from "@/components/OrderShop";
+import { getOrderMinimumLeadDays } from "@/libs/order-delivery";
 import { getProductSetImage } from "@/libs/product-set-images";
 import {
   canEditSubscriptionBilling,
@@ -13,9 +15,7 @@ import {
   getSubscriptionDurationOptions,
 } from "@/libs/subscriptions";
 import { useRazorpayCheckout } from "@/components/RazorpayCheckout";
-import { formatDeliveryDaysOfWeek } from "@/libs/subscription-delivery-days";
 import {
-  formatMinimumLeadDays,
   formatSubscriptionDate,
   getDefaultSubscriptionStartDate,
   getNextSubscriptionDeliveryDate,
@@ -27,6 +27,7 @@ import { calculateSmallCartFee, SMALL_CART_FEE_MAX_QTY } from "@/libs/cart-fee";
 
 const MAX_QTY = MAX_TOTAL_QTY;
 const LOCKED_SUBSCRIPTION_CADENCE = "weekly";
+const getScrollBehavior = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 const normalizeDiscountCode = (value = "") => String(value).trim().toUpperCase().replace(/\s+/g, "");
 
 const buildRecurringEligibility = ({
@@ -313,7 +314,6 @@ export default function SubscriptionForm({
   minimumLeadDays = 3,
   recurringMinTotalQuantity = 6,
   freeDeliveryThreshold = null,
-  availableStartDates = [],
   defaultStartDate = "",
   currency = "INR",
   initialValues,
@@ -321,9 +321,20 @@ export default function SubscriptionForm({
   mode = "create",
   token = "",
   enableAdminManualOrders = false,
+  enableAdminPaymentOptions = false,
   onOrderSaved,
 }) {
-  const [wantsRecurring, setWantsRecurring] = useState(mode === "edit" || !enableAdminManualOrders);
+  const [wantsRecurring, setWantsRecurring] = useState(mode === "edit");
+  const isShopFlow = mode === "create" && !enableAdminManualOrders;
+  const [showCheckoutDetails, setShowCheckoutDetails] = useState(false);
+  const checkoutDetailsRef = useRef(null);
+  const checkoutHeadingRef = useRef(null);
+  const orderBasketRef = useRef(null);
+  useEffect(() => {
+    if (!enableAdminManualOrders && mode === "create" && new URLSearchParams(window.location.search).get("subscription") === "1") {
+      setWantsRecurring(true);
+    }
+  }, [mode, catalogItems, enableAdminManualOrders]);
   const isRecurringMode = mode === "edit" || wantsRecurring;
   const isOneTimeMode = !isRecurringMode;
   const isPrepaidMode = mode === "create" && isRecurringMode;
@@ -340,12 +351,12 @@ export default function SubscriptionForm({
   }));
   const [cadence, setCadence] = useState(LOCKED_SUBSCRIPTION_CADENCE);
   const [durationWeeks, setDurationWeeks] = useState(
-    Number(initialValues?.durationWeeks || 4)
+    Number(initialValues?.durationWeeks || 1)
   );
   const [showStartDateOptions, setShowStartDateOptions] = useState(false);
   const [selectionMode, setSelectionMode] = useState(() =>
     mode === "create" && !enableAdminManualOrders
-      ? "combo"
+      ? "custom"
       : getInitialSelectionMode({ initialValues, initialSelectionMode, comboOptions })
   );
   const [comboCart, setComboCart] = useState(() =>
@@ -400,7 +411,9 @@ export default function SubscriptionForm({
   const [appliedDiscount, setAppliedDiscount] = useState(null);
   const [discountError, setDiscountError] = useState("");
   const [isApplyingDiscount, setIsApplyingDiscount] = useState(false);
-  const [adminManualPaymentAction, setAdminManualPaymentAction] = useState("mark_paid");
+  const [adminManualPaymentAction, setAdminManualPaymentAction] = useState(
+    enableAdminManualOrders ? "mark_paid" : "collect_later"
+  );
   const [qrOrder, setQrOrder] = useState(null);
   const initialEmailRef = useRef(initialValues?.email || "");
   const isCompletingPaymentRef = useRef(false);
@@ -415,16 +428,6 @@ export default function SubscriptionForm({
   const addressInputRef = useRef(null);
   const orderSummaryRef = useRef(null);
   const loadRazorpay = useRazorpayCheckout();
-  const effectiveStartDateOptions = useMemo(() => {
-    if (Array.isArray(availableStartDates) && availableStartDates.length > 0) {
-      return availableStartDates;
-    }
-
-    return listAvailableSubscriptionStartDates({
-      deliveryDaysOfWeek,
-      minimumLeadDays,
-    });
-  }, [availableStartDates, deliveryDaysOfWeek, minimumLeadDays]);
   const fallbackStartDate = useMemo(
     () =>
       defaultStartDate ||
@@ -496,6 +499,9 @@ export default function SubscriptionForm({
         .map((item) => ({
           sku: item.sku,
           name: item.name,
+          category: item.category || "other",
+          status: item.status || "active",
+          imageUrl: item.imageUrl || "",
           note: item.shortDescription || item.notes || "",
           categoryLabel: item.categoryLabel || "",
           benefits: item.benefits || "",
@@ -584,6 +590,14 @@ export default function SubscriptionForm({
   const selectedItems =
     effectiveSelectionMode === "combo" ? comboSelectedItems : customSelectedItems;
 
+  const orderMinimumLeadDays = getOrderMinimumLeadDays({ items: selectedItems, catalogItems, minimumLeadDays });
+  const effectiveStartDateOptions = useMemo(() => listAvailableSubscriptionStartDates({
+    deliveryDaysOfWeek,
+    minimumLeadDays: orderMinimumLeadDays,
+  }), [deliveryDaysOfWeek, orderMinimumLeadDays]);
+  const effectiveStartDate = effectiveStartDateOptions.some((option) => option.value === startDate)
+    ? startDate : effectiveStartDateOptions[0]?.value || "";
+
   const totalQuantity = useMemo(
     () => selectedItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
     [selectedItems]
@@ -621,62 +635,33 @@ export default function SubscriptionForm({
   const durationIsValid = isOneTimeMode
     ? true
     : durationOptions.includes(Number(durationWeeks || 0));
-  const inventoryCycleCount = useMemo(() => {
-    if (!isRecurringMode) return 1;
-    try {
-      return getSubscriptionDurationConfig(cadence, durationWeeks).totalCount;
-    } catch (_error) {
-      return 1;
-    }
-  }, [cadence, durationWeeks, isRecurringMode]);
   const lineupBySku = useMemo(
     () => new Map(lineup.map((item) => [item.sku, item])),
     [lineup]
   );
   const getSkuMaxSelectable = (sku) => {
     const item = lineupBySku.get(sku);
-    if (!item?.inventoryTrackingEnabled) return MAX_QTY;
-    return Math.max(
-      0,
-      Math.min(
-        MAX_QTY,
-        Math.floor(Number(item.inventoryAvailable || 0) / Math.max(1, inventoryCycleCount))
-      )
-    );
+    return item?.status === "active" ? MAX_QTY : 0;
   };
-  const getComboMaxSelectable = (combo = {}) => {
-    const trackedCapacities = (combo.items || [])
-      .filter((item) => item.inventoryTrackingEnabled === true)
-      .map((item) =>
-        Math.floor(
-          Number(item.inventoryAvailable || 0) /
-            (Math.max(1, Number(item.quantity || 0)) * Math.max(1, inventoryCycleCount))
-        )
-      );
-    return trackedCapacities.length
-      ? Math.max(0, Math.min(MAX_QTY, ...trackedCapacities))
-      : MAX_QTY;
-  };
+  const getComboMaxSelectable = () => MAX_QTY;
   const recurringEligibility = useMemo(
     () =>
       buildRecurringEligibility({
         selectedItems,
         cadence,
         durationWeeks,
-        startDate: startDate || fallbackStartDate,
+        startDate: effectiveStartDate,
         recurringMinTotalQuantity,
       }),
     [
       cadence,
       durationWeeks,
-      fallbackStartDate,
       recurringMinTotalQuantity,
       selectedItems,
-      startDate,
+      effectiveStartDate,
     ]
   );
-  const canUseAdminPaymentOptions = enableAdminManualOrders && mode === "create";
-  const effectiveStartDate = startDate || fallbackStartDate;
+  const canUseAdminPaymentOptions = mode === "create" && (enableAdminManualOrders || (enableAdminPaymentOptions && isOneTimeMode));
   const selectedStartDateOption = effectiveStartDateOptions.find(
     (option) => option.value === effectiveStartDate
   );
@@ -729,10 +714,8 @@ export default function SubscriptionForm({
 
   const scrollToCheckoutIssue = (target) => {
     const targetMap = {
-      selection: selectionSectionRef,
-      quantity: isRecurringMode && mode === "create"
-        ? selectionSectionRef
-        : effectiveSelectionMode === "custom" ? customSelectionRef : selectionSectionRef,
+      selection: isShopFlow ? orderBasketRef : selectionSectionRef,
+      quantity: isShopFlow ? orderBasketRef : effectiveSelectionMode === "custom" ? customSelectionRef : selectionSectionRef,
       duration: durationRef,
       deliveryDate: deliveryDateRef,
       name: nameInputRef,
@@ -749,11 +732,9 @@ export default function SubscriptionForm({
       return;
     }
 
-    node.scrollIntoView({ behavior: "smooth", block: "center" });
-
-    if (typeof node.focus === "function") {
-      window.setTimeout(() => node.focus({ preventScroll: true }), 350);
-    }
+    if (!["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A"].includes(node.tagName)) node.tabIndex = -1;
+    node.focus?.({ preventScroll: true });
+    node.scrollIntoView({ behavior: getScrollBehavior(), block: "center" });
   };
 
   const selectCustomOrders = () => {
@@ -761,7 +742,7 @@ export default function SubscriptionForm({
     clearFieldErrors("selection", "quantity");
     window.setTimeout(() => {
       customSelectionRef.current?.scrollIntoView({
-        behavior: "smooth",
+        behavior: getScrollBehavior(),
         block: "start",
       });
     }, 0);
@@ -772,7 +753,7 @@ export default function SubscriptionForm({
     clearFieldErrors("selection", "quantity");
     window.setTimeout(() => {
       comboSelectionRef.current?.scrollIntoView({
-        behavior: "smooth",
+        behavior: getScrollBehavior(),
         block: "start",
       });
     }, 0);
@@ -1229,9 +1210,9 @@ export default function SubscriptionForm({
   const resetForCreate = () => {
     setCustomer(initialCustomer);
     setCadence(LOCKED_SUBSCRIPTION_CADENCE);
-    setDurationWeeks(4);
+    setDurationWeeks(1);
     setSelectionMode(
-      wantsRecurring ? "combo" : getInitialSelectionMode({ initialSelectionMode, comboOptions })
+      isShopFlow ? "custom" : wantsRecurring ? "combo" : getInitialSelectionMode({ initialSelectionMode, comboOptions })
     );
     setComboCart({});
     setCart(buildCartFromCatalog(catalogItems, []));
@@ -1563,7 +1544,42 @@ export default function SubscriptionForm({
   return (
     <div className="checkout-flow min-w-0 space-y-4 sm:space-y-6">
       {qrOrder && <AdminOrderQrPayment initialOrder={qrOrder} onOrderUpdated={onOrderSaved} onClose={() => setQrOrder(null)} />}
-      {mode === "create" && (
+      {isShopFlow && <OrderShop
+        products={lineup}
+        items={selectedItems}
+        cart={cart}
+        isSubscription={isRecurringMode}
+        onModeChange={(recurring) => {
+          setWantsRecurring(recurring);
+          setAppliedDiscount(null);
+          setDiscountCodeInput("");
+          setDiscountError("");
+          clearFieldErrors("selection", "quantity", "duration");
+        }}
+        onQuantityChange={updateQty}
+        durationWeeks={durationWeeks}
+        onDurationChange={(weeks) => { setDurationWeeks(weeks); setAppliedDiscount(null); setDiscountCodeInput(""); clearFieldErrors("duration"); }}
+        currency={currency}
+        weeklySubtotal={weeklySubtotal}
+        total={total}
+        processingFee={processingFee}
+        smallCartFee={smallCartFee}
+        discountAmount={discountAmount}
+        deliveryFee={effectiveDeliveryFee}
+        hasDeliveryQuote={hasDeliveryQuote}
+        eligibility={recurringEligibility}
+        maxQuantity={MAX_TOTAL_QTY}
+        basketRef={orderBasketRef}
+        validationMessage={fieldErrors.selection || fieldErrors.quantity || ""}
+        onContinue={() => {
+          setShowCheckoutDetails(true);
+          requestAnimationFrame(() => {
+            checkoutHeadingRef.current?.focus({ preventScroll: true });
+            checkoutDetailsRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: "start" });
+          });
+        }}
+      />}
+      {mode === "create" && !isShopFlow && (
         <section ref={isRecurringMode ? selectionSectionRef : null} id="subscription-checkout" className="scroll-mt-24 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0] p-4 sm:rounded-[28px] sm:p-6 md:p-8">
           <h2 className="text-xl font-semibold text-[#2f4a3e]">{enableAdminManualOrders ? "Order type" : "Choose your subscription set"}</h2>
           {enableAdminManualOrders ? (
@@ -1670,7 +1686,7 @@ export default function SubscriptionForm({
           {isRecurringMode && fieldErrors.selection && <p className={fieldErrorClass}>{fieldErrors.selection}</p>}
         </section>
       )}
-      {(!isRecurringMode || mode === "edit") && <section
+      {!isShopFlow && (!isRecurringMode || mode === "edit") && <section
         ref={selectionSectionRef}
         className="min-w-0 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0]/96 p-4 shadow-xl sm:rounded-[28px] sm:p-6 md:p-8"
       >
@@ -1883,7 +1899,7 @@ export default function SubscriptionForm({
         )}
       </section>}
 
-      {effectiveSelectionMode === "custom" && (!isRecurringMode || mode === "edit") && (
+      {effectiveSelectionMode === "custom" && !isShopFlow && (
         <section
           ref={customSelectionRef}
           className="min-w-0 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0]/96 p-4 shadow-xl sm:rounded-[28px] sm:p-6 md:p-8"
@@ -2008,13 +2024,18 @@ export default function SubscriptionForm({
 
 
       <form
+        id="delivery-checkout"
+        ref={checkoutDetailsRef}
+        aria-labelledby={isShopFlow ? "delivery-checkout-title" : undefined}
+        hidden={isShopFlow && !showCheckoutDetails}
         onSubmit={onSubmit}
         noValidate
-        className="min-w-0 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0]/96 p-4 shadow-xl sm:rounded-[28px] sm:p-6 md:p-8"
+        className={`min-w-0 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0]/96 p-4 shadow-xl sm:rounded-[28px] sm:p-6 md:p-8 ${isShopFlow && showCheckoutDetails ? "shop-details-enter" : ""}`}
       >
+        {isShopFlow && <div className="mb-6"><p className="shop-eyebrow">THE LAST LITTLE STEP</p><h2 id="delivery-checkout-title" ref={checkoutHeadingRef} tabIndex={-1} className="mt-2 text-2xl font-semibold">Where should we bring the good?</h2><p className="mt-2 text-sm text-[#53675d]">Choose a delivery date and add your details. Your full order travels on the same run.</p></div>}
         <div className="grid min-w-0 grid-cols-1 gap-6">
           <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
-            {isRecurringMode && (
+            {isRecurringMode && !isShopFlow && (
               <div>
                 <div className="label">
                   <span className="label-text text-[#365244]">How Often</span>
@@ -2035,7 +2056,7 @@ export default function SubscriptionForm({
                 </div>
               </div>
             )}
-            {isRecurringMode && (
+            {isRecurringMode && !isShopFlow && (
               <div ref={durationRef}>
                 <div className="label">
                   <span className="label-text text-[#365244]">How Long</span>
@@ -2085,7 +2106,7 @@ export default function SubscriptionForm({
                   Pay the full amount upfront. We will email you near the end to invite you to renew.
                 </div>
                 <div className="mt-2 text-xs text-[#6b7d74]">
-                  Deliveries go out on {formatDeliveryDaysOfWeek(deliveryDaysOfWeek)}.
+                  Delivery takes 4 to 5 working days.
                 </div>
                 {fieldErrors.duration && (
                   <div className={fieldErrorClass}>{fieldErrors.duration}</div>
@@ -2109,9 +2130,7 @@ export default function SubscriptionForm({
                       : "We don't have a delivery date available in the next 30 days yet."}
                   </div>
                   <div className="mt-1 text-xs text-[#6b7d74]">
-                    {isOneTimeMode
-                      ? `We currently need at least ${formatMinimumLeadDays(minimumLeadDays)} notice, and deliveries go out on ${formatDeliveryDaysOfWeek(deliveryDaysOfWeek)}.`
-                      : `We currently need at least ${formatMinimumLeadDays(minimumLeadDays)} notice, and deliveries go out on ${formatDeliveryDaysOfWeek(deliveryDaysOfWeek)}. Payment is upfront for the entire plan.`}
+                    Delivery takes 4 to 5 working days.
                   </div>
                   {isRecurringMode &&
                     nextDeliveryDate &&
@@ -2121,13 +2140,13 @@ export default function SubscriptionForm({
                     </div>
                   )}
                 </div>
-                {!isOneTimeMode && !billingLocked && effectiveStartDateOptions.length > 1 && (
+                {!billingLocked && effectiveStartDateOptions.length > 1 && (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm w-full text-[#2f5d49] sm:w-auto"
                     onClick={() => setShowStartDateOptions((current) => !current)}
                   >
-                    {showStartDateOptions ? "Keep this date" : "Need to start later?"}
+                    {showStartDateOptions ? "Keep this date" : "Change delivery date"}
                   </button>
                 )}
               </div>
@@ -2135,7 +2154,7 @@ export default function SubscriptionForm({
               {showStartDateOptions && !billingLocked && effectiveStartDateOptions.length > 0 && (
                 <label className="form-control mt-4 max-w-md">
                   <div className="label">
-                    <span className="label-text text-[#365244]">Choose a later first delivery</span>
+                    <span className="label-text text-[#365244]">{isOneTimeMode ? "Choose your delivery date" : "Choose your first delivery"}</span>
                   </div>
                   <select
                     className="select select-bordered bg-[#fffdf8]"
@@ -2594,11 +2613,11 @@ export default function SubscriptionForm({
               )}
               {canUseAdminPaymentOptions && (
                 <div className="flex min-w-0 flex-col gap-3">
-                  <button type="submit" value="qr" disabled={!canAttemptSubmit} className="btn btn-primary w-full sm:w-auto">
+                  {enableAdminManualOrders && <button type="submit" value="qr" disabled={!canAttemptSubmit} className="btn btn-primary w-full sm:w-auto">
                     {isSubmitting && activeSubmitAction === "qr" ? "Creating payment QR…" : "Show payment QR code"}
-                  </button>
+                  </button>}
                   <details className="rounded-2xl border border-[#ddcfb6] bg-[#fffaf1] p-3">
-                    <summary className="cursor-pointer text-sm font-medium">Other payment options</summary>
+                    <summary className="cursor-pointer text-sm font-medium">{enableAdminManualOrders ? "Other payment options" : "Admin: add order without payment"}</summary>
                     <div className="mt-3 flex flex-col gap-3">
                       <div className="flex flex-wrap gap-2">
                         <button

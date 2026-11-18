@@ -71,6 +71,7 @@ export const getOrderInventorySummary = (order = {}) => {
   const items = Array.isArray(inventory.items) ? inventory.items : [];
 
   return {
+    fulfillmentPolicy: inventory.fulfillmentPolicy || "",
     status: inventory.status || "not_tracked",
     channel: inventory.channel || "",
     expiresAt: inventory.expiresAt || null,
@@ -331,11 +332,21 @@ export const createOrderPlanWithInventory = async ({
   return runTransaction(async (session) => {
     const cycles = integer(totalCycles, 1);
     const orderPlanId = new mongoose.Types.ObjectId();
-    const requirements = await getTrackedRequirements({
+    // Every subscription delivery is freshly produced, including a one-week trial.
+    // One-time orders use whatever is available and put the remainder in production.
+    const isFreshBatch = orderPayload.mode === "recurring";
+    const trackedRequirements = isFreshBatch ? [] : await getTrackedRequirements({
       items: orderPayload.items,
-      totalCycles: cycles,
+      totalCycles: 1,
       session,
     });
+    const requirements = trackedRequirements.map((requirement) => ({
+      ...requirement,
+      requiredQuantity: Math.min(
+        requirement.requiredQuantity,
+        integer(getSkuInventorySummary(requirement.skuDoc).inventoryAvailable)
+      ),
+    })).filter((requirement) => requirement.requiredQuantity > 0);
     const allocationItems = [];
 
     for (const requirement of requirements) {
@@ -348,12 +359,13 @@ export const createOrderPlanWithInventory = async ({
       const batchAllocations = consumption?.batchAllocations || [];
 
       if (!updatedSku) {
-        throwInsufficientInventory([requirement]);
+        // Any stock that could not be assigned remains fresh production demand.
+        continue;
       }
 
       allocationItems.push({
         sku: requirement.sku,
-        quantityPerCycle: requirement.quantityPerCycle,
+        quantityPerCycle: requirement.requiredQuantity,
         reservedQuantity: commitImmediately ? 0 : requirement.requiredQuantity,
         committedQuantity: commitImmediately ? requirement.requiredQuantity : 0,
         committedBatches: commitImmediately ? batchAllocations : [],
@@ -374,8 +386,9 @@ export const createOrderPlanWithInventory = async ({
       });
     }
 
-    const inventory = requirements.length
+    const inventory = allocationItems.length
       ? {
+          fulfillmentPolicy: "inventory_first",
           status: commitImmediately ? "committed" : "held",
           channel,
           expiresAt: commitImmediately ? null : expiresAt,
@@ -386,6 +399,7 @@ export const createOrderPlanWithInventory = async ({
           lastTransitionAt: new Date(),
         }
       : {
+          fulfillmentPolicy: isFreshBatch ? "fresh_batch" : "inventory_first",
           status: "not_tracked",
           channel,
           expiresAt: null,
@@ -621,6 +635,71 @@ const recordShortfallAfterRollback = async ({
     });
   });
 
+const commitInventoryFirstInSession = async ({ orderPlan, session, actor, note }) => {
+  for (const item of orderPlan.inventory.items || []) {
+    const remaining = Math.max(0, integer(item.quantityPerCycle) - integer(item.committedQuantity));
+    const heldQuantity = integer(item.reservedQuantity);
+    if (!remaining && !heldQuantity) continue;
+
+    const skuDoc = await Sku.findOne({ sku: item.sku }).session(session);
+    if (!skuDoc || !skuDoc.inventoryTrackingEnabled) {
+      if (heldQuantity) {
+        throw new InventoryError(`Inventory reservation for ${item.sku} is inconsistent.`, "INVENTORY_STATE_CONFLICT");
+      }
+      item.quantityPerCycle = integer(item.committedQuantity);
+      continue;
+    }
+
+    // A paid order may arrive after its hold expired, or after a stocktake.
+    // Consume only usable stock; all unassigned bottles become production demand.
+    const otherReservations = Math.max(0, integer(skuDoc.inventoryReserved) - heldQuantity);
+    const usable = Math.max(0, integer(skuDoc.inventoryOnHand) - otherReservations);
+    const quantity = Math.min(remaining, usable);
+    const directQuantity = Math.max(0, quantity - heldQuantity);
+    if (!quantity && !heldQuantity) {
+      item.quantityPerCycle = integer(item.committedQuantity);
+      continue;
+    }
+
+    const updatedSku = await Sku.findOneAndUpdate(
+      {
+        _id: skuDoc._id,
+        inventoryTrackingEnabled: true,
+        inventoryOnHand: { $gte: quantity },
+        inventoryReserved: { $gte: heldQuantity },
+        ...(directQuantity ? { $expr: { $gte: [availableExpression, directQuantity] } } : {}),
+      },
+      { $inc: { inventoryOnHand: -quantity, inventoryReserved: -heldQuantity } },
+      { new: true, runValidators: true, session }
+    );
+    if (!updatedSku) {
+      throw new InventoryError("Inventory changed while confirming this order. Please retry.", "INVENTORY_STATE_CONFLICT");
+    }
+
+    const batchAllocations = await consumeInventoryBatchesInSession({ skuDoc, quantity, session });
+    item.committedQuantity = integer(item.committedQuantity) + quantity;
+    item.quantityPerCycle = item.committedQuantity;
+    item.reservedQuantity = 0;
+    mergeCommittedBatchAllocations(item, batchAllocations);
+    await writeMovement({
+      session, sku: item.sku, type: quantity ? "sale_committed" : "reservation_released",
+      onHandDelta: -quantity, reservedDelta: -heldQuantity, skuAfter: updatedSku,
+      orderPlan: orderPlan._id, orderNumber: orderPlan.orderNumber || "", actor,
+      note: note || "Available stock committed; remainder scheduled for fresh production",
+      batchAllocations,
+    });
+  }
+
+  orderPlan.inventory.items = orderPlan.inventory.items.filter((item) => integer(item.committedQuantity) > 0);
+  orderPlan.inventory.status = orderPlan.inventory.items.length ? "committed" : "not_tracked";
+  orderPlan.inventory.committedCycles = 1;
+  orderPlan.inventory.shortfalls = [];
+  orderPlan.inventory.expiresAt = null;
+  orderPlan.inventory.lastTransitionAt = new Date();
+  await orderPlan.save({ session });
+  return orderPlan;
+};
+
 const commitOneTimeInSession = async ({ orderPlan, session, actor = {}, note = "" }) => {
   if (orderPlan.mode !== "one_time") {
     return orderPlan;
@@ -628,6 +707,10 @@ const commitOneTimeInSession = async ({ orderPlan, session, actor = {}, note = "
   const status = orderPlan.inventory?.status || "not_tracked";
   if (["not_tracked", "committed"].includes(status)) {
     return orderPlan;
+  }
+
+  if (orderPlan.inventory.fulfillmentPolicy === "inventory_first") {
+    return commitInventoryFirstInSession({ orderPlan, session, actor, note });
   }
 
   const quantities = new Map();
@@ -806,84 +889,15 @@ export const markManualOrderPaid = async ({ orderPlanId, actor = {} }) => {
 };
 
 const ensureRecurringAllocationInSession = async ({ orderPlan, session, actor = {} }) => {
-  const status = orderPlan.inventory?.status || "not_tracked";
-  if (["not_tracked", "committed"].includes(status)) {
-    return orderPlan;
-  }
-  if (["held", "allocated", "partially_committed"].includes(status)) {
-    orderPlan.inventory.status =
-      integer(orderPlan.inventory.committedCycles) > 0
-        ? "partially_committed"
-        : "allocated";
-    orderPlan.inventory.expiresAt = null;
-    orderPlan.inventory.shortfalls = [];
-    orderPlan.inventory.lastTransitionAt = new Date();
-    await orderPlan.save({ session });
-    return orderPlan;
-  }
+  if (orderPlan.mode !== "recurring") return orderPlan;
 
-  const requirements = [];
-  for (const item of orderPlan.inventory.items || []) {
-    const totalRequired =
-      integer(item.quantityPerCycle, 1) * integer(orderPlan.inventory.totalCycles, 1);
-    const remaining = Math.max(
-      0,
-      totalRequired -
-        integer(item.committedQuantity) -
-        integer(item.reservedQuantity)
-    );
-    if (remaining) {
-      const skuDoc = await Sku.findOne({ sku: item.sku }).session(session);
-      if (skuDoc?.inventoryTrackingEnabled) {
-        requirements.push({
-          sku: item.sku,
-          skuDoc,
-          quantityPerCycle: integer(item.quantityPerCycle, 1),
-          requiredQuantity: remaining,
-        });
-      }
-    }
-  }
-
-  const shortages = [];
-  for (const requirement of requirements) {
-    const updatedSku = await reserveRequirement({ requirement, session });
-    if (!updatedSku) {
-      const summary = getSkuInventorySummary(requirement.skuDoc);
-      shortages.push({
-        sku: requirement.sku,
-        requiredQuantity: requirement.requiredQuantity,
-        availableQuantity: integer(summary.inventoryAvailable),
-      });
-      continue;
-    }
-
-    const allocationItem = orderPlan.inventory.items.find(
-      (item) => item.sku === requirement.sku
-    );
-    allocationItem.reservedQuantity =
-      integer(allocationItem.reservedQuantity) + requirement.requiredQuantity;
-    await writeMovement({
-      session,
-      sku: requirement.sku,
-      type: "reservation_created",
-      reservedDelta: requirement.requiredQuantity,
-      skuAfter: updatedSku,
-      orderPlan: orderPlan._id,
-      orderNumber: orderPlan.orderNumber || "",
-      actor,
-      note: "Recurring allocation reacquired after payment setup",
-    });
-  }
-
-  if (shortages.length) {
-    throwInsufficientInventory(shortages);
-  }
-
-  orderPlan.inventory.status =
-    integer(orderPlan.inventory.committedCycles) > 0
-      ? "partially_committed"
-      : "allocated";
+  // Retire remaining legacy stock holds when a subscription is next processed.
+  // Already-consumed batches stay on the record for the audit trail.
+  await releaseAllocationInSession({
+    orderPlan, session, actor, note: "Subscription moved to fresh-batch production",
+  });
+  orderPlan.inventory.fulfillmentPolicy = "fresh_batch";
+  orderPlan.inventory.status = "not_tracked";
   orderPlan.inventory.expiresAt = null;
   orderPlan.inventory.shortfalls = [];
   orderPlan.inventory.lastTransitionAt = new Date();
@@ -891,146 +905,16 @@ const ensureRecurringAllocationInSession = async ({ orderPlan, session, actor = 
   return orderPlan;
 };
 
-export const activateRecurringOrderInventory = async ({ orderPlanId, actor = {} }) => {
-  try {
-    return await runTransaction(async (session) => {
-      const orderPlan = await OrderPlan.findById(orderPlanId).session(session);
-      if (!orderPlan) {
-        return null;
-      }
-      return ensureRecurringAllocationInSession({ orderPlan, session, actor });
-    });
-  } catch (error) {
-    if (error.code !== "INSUFFICIENT_INVENTORY") {
-      throw error;
-    }
-    return recordShortfallAfterRollback({
-      orderPlanId,
-      details: error.details,
-      actor,
-      note: "Recurring payment setup completed after stock was released",
-    });
-  }
-};
+export const activateRecurringOrderInventory = async ({ orderPlanId, actor = {} }) =>
+  runTransaction(async (session) => {
+    const orderPlan = await OrderPlan.findById(orderPlanId).session(session);
+    if (!orderPlan) return null;
+    return ensureRecurringAllocationInSession({ orderPlan, session, actor });
+  });
 
-export const syncRecurringOrderInventory = async ({
-  orderPlanId,
-  paidCycles,
-  actor = {},
-}) => {
-  try {
-    return await runTransaction(async (session) => {
-      const orderPlan = await OrderPlan.findById(orderPlanId).session(session);
-      if (!orderPlan) {
-        return null;
-      }
-      if (orderPlan.inventory?.status === "not_tracked") {
-        return orderPlan;
-      }
-
-      await ensureRecurringAllocationInSession({ orderPlan, session, actor });
-      const totalCycles = integer(orderPlan.inventory.totalCycles, 1);
-      const targetCycles = Math.min(totalCycles, integer(paidCycles));
-      const committedCycles = integer(orderPlan.inventory.committedCycles);
-      const cyclesToCommit = Math.max(0, targetCycles - committedCycles);
-
-      if (!cyclesToCommit) {
-        return orderPlan;
-      }
-
-      const quantities = new Map(
-        (orderPlan.inventory.items || []).map((item) => [
-          item.sku,
-          integer(item.quantityPerCycle, 1) * cyclesToCommit,
-        ])
-      );
-      const shortfalls = await buildShortfalls({ orderPlan, quantities, session });
-      if (shortfalls.length) {
-        return markShortfall({
-          orderPlan,
-          shortfalls,
-          session,
-          actor,
-          note: "Recurring charge needs inventory attention",
-        });
-      }
-
-      for (const item of orderPlan.inventory.items || []) {
-        const quantity = integer(item.quantityPerCycle, 1) * cyclesToCommit;
-        const skuDoc = await Sku.findOne({ sku: item.sku }).session(session);
-        if (!skuDoc?.inventoryTrackingEnabled) {
-          item.committedQuantity += quantity;
-          item.reservedQuantity = Math.max(0, integer(item.reservedQuantity) - quantity);
-          continue;
-        }
-
-        const updatedSku = await Sku.findOneAndUpdate(
-          {
-            _id: skuDoc._id,
-            inventoryOnHand: { $gte: quantity },
-            inventoryReserved: { $gte: quantity },
-          },
-          {
-            $inc: {
-              inventoryOnHand: -quantity,
-              inventoryReserved: -quantity,
-            },
-          },
-          { new: true, runValidators: true, session }
-        );
-
-        if (!updatedSku) {
-          throw new InventoryError(
-            "The recurring charge could not be committed because inventory changed.",
-            "INVENTORY_COMMIT_SHORTFALL",
-            [{ sku: item.sku, requiredQuantity: quantity }]
-          );
-        }
-
-        const batchAllocations = await consumeInventoryBatchesInSession({
-          skuDoc,
-          quantity,
-          session,
-        });
-        item.committedQuantity += quantity;
-        item.reservedQuantity = Math.max(0, integer(item.reservedQuantity) - quantity);
-        mergeCommittedBatchAllocations(item, batchAllocations);
-        await writeMovement({
-          session,
-          sku: item.sku,
-          type: "recurring_cycle_committed",
-          onHandDelta: -quantity,
-          reservedDelta: -quantity,
-          skuAfter: updatedSku,
-          orderPlan: orderPlan._id,
-          orderNumber: orderPlan.orderNumber || "",
-          actor,
-          note: `${cyclesToCommit} recurring cycle${cyclesToCommit === 1 ? "" : "s"} committed`,
-          batchAllocations,
-        });
-      }
-
-      orderPlan.inventory.committedCycles = targetCycles;
-      orderPlan.inventory.status =
-        targetCycles >= totalCycles ? "committed" : "partially_committed";
-      orderPlan.inventory.shortfalls = [];
-      orderPlan.inventory.expiresAt = null;
-      orderPlan.inventory.lastTransitionAt = new Date();
-      await orderPlan.save({ session });
-      return orderPlan;
-    });
-  } catch (error) {
-    if (!["INSUFFICIENT_INVENTORY", "INVENTORY_COMMIT_SHORTFALL"].includes(error.code)) {
-      throw error;
-    }
-    return recordShortfallAfterRollback({
-      orderPlanId,
-      details: error.details,
-      actor,
-      note: "Recurring charge needs inventory attention",
-    });
-  }
-};
+// Payment cycles affect delivery scheduling only. Subscriptions never consume shelf stock.
+export const syncRecurringOrderInventory = async ({ orderPlanId, actor = {} }) =>
+  activateRecurringOrderInventory({ orderPlanId, actor });
 
 export const replaceManualOrderItems = async ({
   orderPlanId,
@@ -1055,18 +939,27 @@ export const replaceManualOrderItems = async ({
       );
     }
 
-    const nextRequirements = await getTrackedRequirements({
+    const trackedRequirements = await getTrackedRequirements({
       items,
       totalCycles: 1,
       session,
     });
-    const nextMap = new Map(nextRequirements.map((item) => [item.sku, item]));
     const currentMap = new Map(
       (orderPlan.inventory?.items || []).map((item) => [
         item.sku,
         integer(item.reservedQuantity),
       ])
     );
+    const nextRequirements = trackedRequirements.map((item) => ({
+      ...item,
+      requiredQuantity: Math.min(
+        item.requiredQuantity,
+        Math.max(0, integer(item.skuDoc.inventoryOnHand) - Math.max(
+          0, integer(item.skuDoc.inventoryReserved) - integer(currentMap.get(item.sku))
+        ))
+      ),
+    })).filter((item) => item.requiredQuantity > 0);
+    const nextMap = new Map(nextRequirements.map((item) => [item.sku, item]));
     const skuCodes = [...new Set([...nextMap.keys(), ...currentMap.keys()])].sort();
 
     for (const sku of skuCodes) {
@@ -1123,6 +1016,7 @@ export const replaceManualOrderItems = async ({
     orderPlan.payment.amount = pricing.total;
     orderPlan.inventory = nextRequirements.length
       ? {
+          fulfillmentPolicy: "inventory_first",
           status: "held",
           channel: "admin",
           expiresAt: null,
@@ -1130,7 +1024,7 @@ export const replaceManualOrderItems = async ({
           committedCycles: 0,
           items: nextRequirements.map((item) => ({
             sku: item.sku,
-            quantityPerCycle: item.quantityPerCycle,
+            quantityPerCycle: item.requiredQuantity,
             reservedQuantity: item.requiredQuantity,
             committedQuantity: 0,
           })),
@@ -1138,6 +1032,7 @@ export const replaceManualOrderItems = async ({
           lastTransitionAt: new Date(),
         }
       : {
+          fulfillmentPolicy: "inventory_first",
           status: "not_tracked",
           channel: "admin",
           expiresAt: null,
