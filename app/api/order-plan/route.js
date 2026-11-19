@@ -123,7 +123,7 @@ export async function POST(req) {
     }
 
     const orderPlanRequest = await buildOrderPlanRequest(body, {
-      allowMissingEmail: Boolean(isAdminOrder && manualAdminSession?.isAdmin),
+      allowRequestedDeliveryDate: Boolean(isAdminOrder && manualAdminSession?.isAdmin),
     });
     await connectMongo();
 
@@ -377,7 +377,8 @@ export async function POST(req) {
       return jsonError(error.message, 409);
     }
     if (
-      error.message?.startsWith("Subscriptions require ") ||
+      error.message === "Subscriptions can only include available kanji variants." ||
+      error.message === "Each item needs a valid SKU and a positive whole quantity." ||
       error.message === "Select Trial, 2 weeks, or 4 weeks." ||
       error.message?.startsWith("TRAYA is available only") ||
       error.message === "Only TRAYA is available for subscriptions." ||
@@ -407,6 +408,7 @@ export async function POST(req) {
       error.message === "Orders are not available until delivery days are configured." ||
       error.message === "There are no delivery dates available in the next 30 days." ||
       error.message === "Choose a valid first delivery date within the next 30 days." ||
+      error.message === "Choose a valid delivery date within the next 30 days that allows time for your selected products." ||
       error.message === "We do not deliver there yet." ||
       error.message === "Discount code not found." ||
       error.message === "This discount code is no longer active."

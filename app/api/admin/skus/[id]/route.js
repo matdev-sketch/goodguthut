@@ -6,7 +6,7 @@ import connectMongo from "@/libs/mongoose";
 import Sku from "@/models/Sku";
 import InventoryBatch from "@/models/InventoryBatch";
 import SubscriptionCombo from "@/models/SubscriptionCombo";
-import { normalizeSkuPublicMetadata } from "@/libs/sku-catalog";
+import { normalizeSkuMaximumOrderQuantity, normalizeSkuPublicMetadata } from "@/libs/sku-catalog";
 import {
   removeCollatoKnowledgeDocument,
   syncCollatoKnowledgeDocument,
@@ -40,6 +40,7 @@ const normalizeSkuUpdatePayload = (body = {}) => ({
   name: (body.name || "").trim(),
   notes: (body.notes || "").trim(),
   ...normalizeSkuPublicMetadata(body),
+  ...(body.maximumOrderQuantity !== undefined && { maximumOrderQuantity: normalizeSkuMaximumOrderQuantity(body.maximumOrderQuantity) }),
   unitPrice: Math.max(0, Number(body.unitPrice || 0)),
   hsnCode: String(body.hsnCode || "").trim(),
   gstRate: normalizeGstRate(body.gstRate),
@@ -102,6 +103,7 @@ export async function PUT(req, { params }) {
 
     return NextResponse.json({ sku });
   } catch (e) {
+    if (e instanceof RangeError) return NextResponse.json({ error: e.message }, { status: 400 });
     console.error(e);
     return NextResponse.json({ error: e.message }, { status: 500 });
   }

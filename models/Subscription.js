@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import toJSON from "./plugins/toJSON";
+import { MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 
 const subscriptionItemSchema = mongoose.Schema(
   {
@@ -17,7 +18,7 @@ const subscriptionItemSchema = mongoose.Schema(
     quantity: {
       type: Number,
       min: 1,
-      max: 10,
+      max: MAX_SKU_ORDER_QUANTITY,
       required: true,
     },
     unitPrice: {

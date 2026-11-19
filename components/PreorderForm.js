@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRazorpayCheckout } from "@/components/RazorpayCheckout";
 import { calculateSmallCartFee, SMALL_CART_FEE_MAX_QTY } from "@/libs/cart-fee";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 
 const initialCustomer = {
   customerName: "",
@@ -12,7 +13,6 @@ const initialCustomer = {
   address: "",
 };
 
-const MAX_QTY = 10;
 const SUPPORT_PHONE = "+919916331569";
 const normalizeDiscountCode = (value = "") => value.trim().toUpperCase().replace(/\s+/g, "");
 
@@ -170,7 +170,7 @@ export default function PreorderForm({
   const total = discountedSubtotal + Number(isPickup ? 0 : deliveryQuote?.deliveryFee || 0) + smallCartFee;
   const minimumQuantityRequired = 1;
   const hasMandatoryFields =
-    customer.customerName.trim() && customer.phone.trim() && (isPickup || customer.address.trim());
+    customer.customerName.trim() && customer.email.trim() && customer.phone.trim() && (isPickup || customer.address.trim());
   const meetsMinQty = totalQuantity >= minimumQuantityRequired;
   const needsAddressSelection =
     requiresSelectedAddress && customer.address.trim() && !selectedPlace;
@@ -452,7 +452,7 @@ export default function PreorderForm({
     }
 
     if (!hasMandatoryFields) {
-      setError(isPickup ? "Please fill in name and phone number." : "Please fill in name, phone number, and address.");
+      setError(isPickup ? "Please fill in your name, email, and phone number." : "Please fill in your name, email, phone number, and address.");
       return;
     }
 
@@ -687,10 +687,11 @@ export default function PreorderForm({
           </label>
           <label className="form-control w-full">
             <div className="label">
-              <span className="label-text">Email</span>
+              <span className="label-text">Email *</span>
             </div>
             <input
               type="email"
+              required
               className="input input-bordered w-full"
               value={customer.email}
               onChange={(e) => setCustomer((prev) => ({ ...prev, email: e.target.value }))}
@@ -823,7 +824,7 @@ export default function PreorderForm({
                         type="button"
                         className="btn btn-sm join-item"
                         onClick={() => updateQty(item.sku, Number(item.quantity) + 1)}
-                        disabled={Number(item.quantity) >= MAX_QTY}
+                        disabled={Number(item.quantity) >= getSkuMaximumOrderQuantity(item)}
                       >
                         +
                       </button>

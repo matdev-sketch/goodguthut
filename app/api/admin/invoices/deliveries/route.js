@@ -42,6 +42,7 @@ export async function POST(req) {
       sourceId,
       deliveryDate,
       deliveredAt,
+      oldestProductionDate: body?.oldestProductionDate,
     });
 
     return NextResponse.json({
@@ -50,6 +51,9 @@ export async function POST(req) {
       emailDelivery: invoiceDelivery.emailDelivery,
     });
   } catch (error) {
+    if (["INVENTORY_NOT_READY", "INVENTORY_BATCH_TOO_OLD", "ORDER_PRODUCTION_DATE_REQUIRED"].includes(error.code)) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error(error);
     return NextResponse.json(
       { error: error.message || "Could not generate invoice." },

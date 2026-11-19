@@ -11,6 +11,7 @@ import {
 import { recalculateSubscriptionRouteSnapshots } from "@/libs/subscription-route-planner";
 import { createAndSendOrderPlanInvoice } from "@/libs/invoices";
 import { sendOrderPlanShippedEmail } from "@/libs/shipment-notifications";
+import { getEstimatedArrivalAt } from "@/libs/shipment-eta";
 import { listPlannedSubscriptionDeliveryDates } from "@/libs/subscription-schedule";
 import OrderPlan from "@/models/OrderPlan";
 import {
@@ -18,7 +19,7 @@ import {
   syncCollatoKnowledgeDocument,
 } from "@/libs/collato-knowledge";
 import {
-  canFulfillOrderInventory,
+  assertOrderInventoryCanFulfill,
   deleteOrderPlanWithInventory,
   releaseOrderInventory,
 } from "@/libs/inventory";
@@ -88,6 +89,8 @@ export async function PATCH(req, { params }) {
 
   try {
     const body = await req.json();
+    if (body?.status === "shipped") body.markShipped = true;
+    if (["delivered", "fulfilled"].includes(body?.status)) body.markDelivered = true;
     let shouldGenerateInvoice = false;
     let invoiceDeliveryDate = "";
 
@@ -104,16 +107,19 @@ export async function PATCH(req, { params }) {
     }
 
     ensureOneTimeFulfillmentStatus(orderPlan);
+    if (body?.markShipped || body?.markDelivered) {
+      const dispatchedAt = body.markDelivered && orderPlan.status === "shipped" ? orderPlan.shipment?.shippedAt : undefined;
+      const oldestProductionDate = await assertOrderInventoryCanFulfill(
+        orderPlan,
+        dispatchedAt || new Date(),
+        dispatchedAt && orderPlan.shipment?.oldestProductionDate || body.oldestProductionDate
+      );
+      orderPlan.shipment = { ...(orderPlan.shipment?.toObject?.() || orderPlan.shipment || {}), oldestProductionDate };
+    }
     let shouldReleaseInventory = false;
 
     if (orderPlan.mode === "one_time") {
       if (body?.markShipped) {
-        if (!canFulfillOrderInventory(orderPlan)) {
-          return NextResponse.json(
-            { error: "Commit or resolve this order's inventory before fulfillment." },
-            { status: 409 }
-          );
-        }
         const currentStatus = normalizeOneTimeOrderPlanStatus(orderPlan.status);
 
         if (currentStatus !== "confirmed") {
@@ -130,16 +136,10 @@ export async function PATCH(req, { params }) {
           ...(orderPlan.shipment?.toObject?.() || orderPlan.shipment || {}),
           trackingLink,
           shippedAt: now,
-          estimatedArrivalAt: trackingLink ? null : new Date(now.getTime() + 60 * 60 * 1000),
+          estimatedArrivalAt: trackingLink ? null : getEstimatedArrivalAt(now),
         };
         orderPlan.status = "shipped";
       } else if (body?.markDelivered) {
-        if (!canFulfillOrderInventory(orderPlan)) {
-          return NextResponse.json(
-            { error: "Commit or resolve this order's inventory before fulfillment." },
-            { status: 409 }
-          );
-        }
         const currentStatus = normalizeOneTimeOrderPlanStatus(orderPlan.status);
 
         if (!["confirmed", "shipped"].includes(currentStatus)) {
@@ -170,12 +170,6 @@ export async function PATCH(req, { params }) {
         shouldReleaseInventory = normalizedStatus === "cancelled";
       }
     } else if (body?.markShipped) {
-      if (!canFulfillOrderInventory(orderPlan)) {
-        return NextResponse.json(
-          { error: "Commit or resolve this order's inventory before fulfillment." },
-          { status: 409 }
-        );
-      }
       if (!isRecurringDeliveryActionAllowed(orderPlan, ["new", "active"])) {
         return NextResponse.json(
           { error: "Only active recurring orders can be marked as shipped." },
@@ -190,16 +184,10 @@ export async function PATCH(req, { params }) {
         ...(orderPlan.shipment?.toObject?.() || orderPlan.shipment || {}),
         trackingLink,
         shippedAt: now,
-        estimatedArrivalAt: trackingLink ? null : new Date(now.getTime() + 60 * 60 * 1000),
+        estimatedArrivalAt: trackingLink ? null : getEstimatedArrivalAt(now),
       };
       orderPlan.status = "shipped";
     } else if (body?.markDelivered) {
-      if (!canFulfillOrderInventory(orderPlan)) {
-        return NextResponse.json(
-          { error: "Commit or resolve this order's inventory before fulfillment." },
-          { status: 409 }
-        );
-      }
       if (!isRecurringDeliveryActionAllowed(orderPlan, ["new", "active", "shipped"])) {
         return NextResponse.json(
           { error: "Only active or shipped recurring orders can be marked as delivered." },
@@ -259,6 +247,10 @@ export async function PATCH(req, { params }) {
     } else if (body?.markShipped) {
       try {
         emailDelivery = await sendOrderPlanShippedEmail({ orderPlan });
+        if (emailDelivery.estimatedArrivalAt) {
+          orderPlan.shipment.estimatedArrivalAt = emailDelivery.estimatedArrivalAt;
+          await orderPlan.save();
+        }
       } catch (emailError) {
         console.error("Failed to send order shipped email", emailError);
         emailDelivery = {
@@ -310,6 +302,9 @@ export async function PATCH(req, { params }) {
       ...(emailDelivery ? { emailDelivery } : {}),
     });
   } catch (error) {
+    if (["INVENTORY_NOT_READY", "INVENTORY_BATCH_TOO_OLD", "ORDER_PRODUCTION_DATE_REQUIRED"].includes(error.code)) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error(error);
 
     if (error.message === "Invalid order status.") {

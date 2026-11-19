@@ -293,7 +293,7 @@ export async function PATCH(req) {
       );
     }
 
-    const nextRequest = await buildSubscriptionRequest(body);
+    const nextRequest = await buildSubscriptionRequest(body, { existingSchedule: subscription });
     const previousEmail = subscription.email;
 
     subscription.name = nextRequest.name;
@@ -323,13 +323,10 @@ export async function PATCH(req) {
     const checkoutPayload = await syncBillingForSubscription(subscription);
     await subscription.save();
 
-    let emailChanged = false;
+    const emailChanged = previousEmail !== subscription.email;
+    let editLinkEmailSent = false;
 
-    if (previousEmail !== subscription.email) {
-      emailChanged = true;
-    }
-
-    if (emailChanged || !subscription.lastEditLinkSentAt) {
+    if (subscription.email?.trim() && (emailChanged || !subscription.lastEditLinkSentAt)) {
       try {
         await sendSubscriptionEditLinkEmail({
           subscription,
@@ -337,6 +334,7 @@ export async function PATCH(req) {
             ? "Your updated Good Gut Hut edit link"
             : "Your Good Gut Hut edit link",
         });
+        editLinkEmailSent = true;
         subscription.lastEditLinkSentAt = new Date();
         await subscription.save();
       } catch (emailError) {
@@ -353,10 +351,11 @@ export async function PATCH(req) {
     return NextResponse.json({
       subscription: sanitizeSubscription(subscription),
       emailChanged,
+      editLinkEmailSent,
       checkoutToken: checkoutPayload?.checkoutToken || "",
       razorpay: checkoutPayload?.razorpay || getRazorpayPublicConfig(),
       requiresPaymentSetup: Boolean(checkoutPayload?.checkoutToken),
-      message: emailChanged
+      message: emailChanged && editLinkEmailSent
         ? "Subscription updated. We emailed a fresh edit link to your new address."
         : checkoutPayload?.checkoutToken
           ? "Subscription updated. Complete the secure Razorpay setup to confirm the recurring payment changes."
@@ -367,6 +366,7 @@ export async function PATCH(req) {
 
     if (
       error.message?.startsWith("SKU ") ||
+      error.message === "Each item needs a valid SKU and a positive whole quantity." ||
       error.message === "Enter a valid name." ||
       error.message === "Enter a valid phone number." ||
       error.message === "Enter a valid email address." ||

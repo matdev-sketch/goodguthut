@@ -1,7 +1,9 @@
 import { getSubscriptionDeliveryPricing, isPrepaidSubscription } from "@/libs/prepaid-subscriptions";
 import config from "@/config";
 import { emailTemplate } from "@/libs/emailTemplate";
+import { createInvoicePdf, getInvoiceDocumentLabel, getInvoicePdfFilename } from "@/libs/invoice-pdf";
 import { getInvoiceSettings } from "@/libs/invoice-settings";
+import { assertOrderInventoryCanFulfill } from "@/libs/inventory";
 import connectMongo from "@/libs/mongoose";
 import { sendResendEmail } from "@/libs/resend";
 import Invoice from "@/models/Invoice";
@@ -11,8 +13,6 @@ import Sku from "@/models/Sku";
 import Subscription from "@/models/Subscription";
 
 export const INVOICE_SELLER_NAME = "The Living Element LLP";
-const GST_NOT_APPLICABLE_TEXT =
-  "GST not applicable as supplier is not registered under GST (Section 22).";
 
 const escapeHtml = (value = "") =>
   String(value)
@@ -35,29 +35,6 @@ const toDateKey = (value = new Date()) => {
     String(date.getDate()).padStart(2, "0"),
   ].join("-");
 };
-
-const formatDate = (value) => {
-  if (!value) {
-    return "-";
-  }
-
-  return new Date(value).toLocaleDateString("en-IN", {
-    dateStyle: "medium",
-  });
-};
-
-const formatMoney = (currency = "INR", amount = 0) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: currency || "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount || 0));
-
-const formatAddressParts = (...parts) =>
-  parts
-    .map((part) => String(part || "").trim())
-    .filter(Boolean)
-    .join(", ");
 
 const roundMoney = (value = 0) => Math.round(Number(value || 0) * 100) / 100;
 
@@ -192,205 +169,9 @@ const getNextInvoiceNumber = async (date = new Date()) => {
   return `${key}-${String(counter.sequence).padStart(4, "0")}`;
 };
 
-const buildInvoiceHtml = (invoice) => {
-  const isGstReadySnapshot = Number(invoice.snapshotVersion || 1) >= 2;
-  const seller = invoice.seller || {};
-  const taxSummary = invoice.taxSummary || {};
-  const deliveryTax = invoice.deliveryTax || {};
-  const taxTotal = Number(taxSummary.totalTaxAmount || 0);
-  const grandTotal = Number(invoice.grandTotal || invoice.total || 0);
-  const appliedDeliveryPerk = Array.isArray(invoice.appliedPerks)
-    ? invoice.appliedPerks[0]
-    : null;
-  const deliveryLabel = appliedDeliveryPerk?.areaLabel
-    ? `Delivery (${appliedDeliveryPerk.areaLabel} perk applied)`
-    : "Delivery";
-  const gstStatusLine = seller.gstin
-    ? `GSTIN: ${escapeHtml(seller.gstin)}`
-    : GST_NOT_APPLICABLE_TEXT;
-  const sellerAddress = formatAddressParts(seller.addressLine2, seller.address);
-  const itemRows = (invoice.items || [])
-    .map(
-      (item) =>
-        isGstReadySnapshot
-          ? `<tr>
-        <td>
-          <strong>${escapeHtml(item.productName || "Item")}</strong>
-          ${item.sku ? `<div style="font-size:12px;color:#6b7d74;">${escapeHtml(item.sku)}</div>` : ""}
-        </td>
-        <td>${escapeHtml(item.hsnCode || "-")}</td>
-        <td>${escapeHtml(String(Number(item.quantity || 0)))}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, item.unitPrice))}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, item.taxableAmount || item.lineTotal))}</td>
-        <td>${escapeHtml(`${Number(item.gstRate || 0)}%`)}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0)))}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, Number(item.taxableAmount || item.lineTotal) + Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0)))}</td>
-      </tr>`
-          : `<tr>
-        <td>
-          <strong>${escapeHtml(item.productName || "Item")}</strong>
-          ${item.sku ? `<div style="font-size:12px;color:#6b7d74;">${escapeHtml(item.sku)}</div>` : ""}
-        </td>
-        <td>${escapeHtml(String(Number(item.quantity || 0)))}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, item.unitPrice))}</td>
-        <td>${escapeHtml(formatMoney(invoice.currency, item.lineTotal))}</td>
-      </tr>`
-    )
-    .join("");
-
-  return emailTemplate({
-    eyebrow: invoice.invoiceLabel || "Invoice",
-    title: invoice.invoiceLabel || "Invoice",
-    subtitle: `${invoice.invoiceLabel || "Invoice"} ${invoice.invoiceNumber} from ${
-      seller.legalName || invoice.sellerName || INVOICE_SELLER_NAME
-    }`,
-    contentHtml: `
-      <p>${invoice.customer?.name ? `Hello ${escapeHtml(invoice.customer.name)},` : "Hello,"}</p>
-      <p>Your invoice for the delivered order is below.</p>
-      <table role="presentation" class="summary-table">
-        <tr><td>Seller</td><td>${escapeHtml(seller.legalName || invoice.sellerName || INVOICE_SELLER_NAME)}</td></tr>
-        ${sellerAddress ? `<tr><td>Seller address</td><td>${escapeHtml(sellerAddress)}</td></tr>` : ""}
-        ${seller.state || seller.stateCode ? `<tr><td>Seller state</td><td>${escapeHtml([seller.state, seller.stateCode].filter(Boolean).join(" - "))}</td></tr>` : ""}
-        <tr><td>GST status</td><td>${gstStatusLine}</td></tr>
-        <tr><td>Invoice date</td><td>${escapeHtml(formatDate(invoice.invoiceDate))}</td></tr>
-        <tr><td>Delivered on</td><td>${escapeHtml(formatDate(invoice.deliveredAt))}</td></tr>
-        <tr><td>Invoice number</td><td>${escapeHtml(invoice.invoiceNumber)}</td></tr>
-        ${
-          isGstReadySnapshot
-            ? `<tr><td>Place of supply</td><td>${escapeHtml(taxSummary.placeOfSupply || "Not captured")}</td></tr>`
-            : ""
-        }
-      </table>
-      <h2 class="section-title">Bill to</h2>
-      <p class="meta-line">
-        <strong>${escapeHtml(invoice.customer?.name || "-")}</strong><br />
-        ${escapeHtml(invoice.customer?.email || "")}
-        ${invoice.customer?.phone ? `<br />${escapeHtml(invoice.customer.phone)}` : ""}
-        ${invoice.customer?.address ? `<br />${escapeHtml(invoice.customer.address)}` : ""}
-      </p>
-      <h2 class="section-title">Items</h2>
-      <table role="presentation" class="summary-table">
-        ${
-          isGstReadySnapshot
-            ? `<tr>
-          <td><strong>Item</strong></td>
-          <td><strong>HSN</strong></td>
-          <td><strong>Qty</strong></td>
-          <td><strong>Rate</strong></td>
-          <td><strong>Taxable</strong></td>
-          <td><strong>GST</strong></td>
-          <td><strong>Tax</strong></td>
-          <td><strong>Total</strong></td>
-        </tr>`
-            : `<tr>
-          <td><strong>Item</strong></td>
-          <td><strong>Qty</strong></td>
-          <td><strong>Rate</strong></td>
-          <td><strong>Amount</strong></td>
-        </tr>`
-        }
-        ${itemRows}
-      </table>
-      <h2 class="section-title">Summary</h2>
-      <table role="presentation" class="summary-table">
-        ${Number(invoice.processingFee || 0) > 0 ? `<tr><td>Processing fee (once)</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.processingFee))}</td></tr>` : ""}
-        <tr><td>Subtotal</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.subtotal))}</td></tr>
-        ${
-          Number(invoice.discountAmount || 0) > 0
-            ? `<tr><td>Discount</td><td>-${escapeHtml(formatMoney(invoice.currency, invoice.discountAmount))}</td></tr>`
-            : ""
-        }
-        ${
-          Number(invoice.smallCartFee || 0) > 0
-            ? `<tr><td>Small cart fee</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.smallCartFee))}</td></tr>`
-            : ""
-        }
-        ${
-          isGstReadySnapshot
-            ? `<tr><td>${escapeHtml(`${deliveryLabel} (${deliveryTax.hsnSac || "HSN/SAC not set"}, GST ${Number(deliveryTax.gstRate || 0)}%)`)}</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.deliveryFee))}</td></tr>
-        <tr><td>CGST</td><td>${escapeHtml(formatMoney(invoice.currency, taxSummary.cgstAmount))}</td></tr>
-        <tr><td>SGST</td><td>${escapeHtml(formatMoney(invoice.currency, taxSummary.sgstAmount))}</td></tr>
-        <tr><td>IGST</td><td>${escapeHtml(formatMoney(invoice.currency, taxSummary.igstAmount))}</td></tr>
-        <tr><td>Total tax</td><td>${escapeHtml(formatMoney(invoice.currency, taxTotal))}</td></tr>
-        <tr class="summary-total"><td>Grand total</td><td>${escapeHtml(formatMoney(invoice.currency, grandTotal))}</td></tr>`
-            : `<tr><td>${escapeHtml(deliveryLabel)}</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.deliveryFee))}</td></tr>
-        <tr class="summary-total"><td>Total</td><td>${escapeHtml(formatMoney(invoice.currency, invoice.total))}</td></tr>`
-        }
-      </table>
-      ${
-        isGstReadySnapshot && taxSummary.gstTreatment === "unknown_place"
-          ? `<p>GST was not calculated because place of supply details are incomplete.</p>`
-          : ""
-      }
-    `,
-    footer: invoice.computerGeneratedText || `Need help? Email ${config.mailgun.supportEmail}.`,
-    logoUrl: `https://${config.domainName}/icon.png`,
-  });
-};
-
-const buildInvoiceText = (invoice) =>
-  {
-    const isGstReadySnapshot = Number(invoice.snapshotVersion || 1) >= 2;
-    const seller = invoice.seller || {};
-    const taxSummary = invoice.taxSummary || {};
-    const deliveryTax = invoice.deliveryTax || {};
-    const appliedDeliveryPerk = Array.isArray(invoice.appliedPerks)
-      ? invoice.appliedPerks[0]
-      : null;
-    const deliveryLabel = appliedDeliveryPerk?.areaLabel
-      ? `Delivery (${appliedDeliveryPerk.areaLabel} perk applied)`
-      : "Delivery";
-    return [
-    `${invoice.invoiceLabel || "Invoice"} ${invoice.invoiceNumber}`,
-    `Seller: ${seller.legalName || invoice.sellerName || INVOICE_SELLER_NAME}`,
-    formatAddressParts(seller.addressLine2, seller.address)
-      ? `Seller address: ${formatAddressParts(seller.addressLine2, seller.address)}`
-      : "",
-    seller.state || seller.stateCode
-      ? `Seller state: ${[seller.state, seller.stateCode].filter(Boolean).join(" - ")}`
-      : "",
-    seller.gstin ? `GSTIN: ${seller.gstin}` : GST_NOT_APPLICABLE_TEXT,
-    `Invoice date: ${formatDate(invoice.invoiceDate)}`,
-    `Delivered on: ${formatDate(invoice.deliveredAt)}`,
-    isGstReadySnapshot ? `Place of supply: ${taxSummary.placeOfSupply || "Not captured"}` : "",
-    "",
-    `Bill to: ${invoice.customer?.name || "-"}`,
-    invoice.customer?.email || "",
-    invoice.customer?.phone || "",
-    invoice.customer?.address || "",
-    "",
-    "Items:",
-    ...(invoice.items || []).map(
-      (item) =>
-        isGstReadySnapshot
-          ? `${item.productName} x ${Number(item.quantity || 0)} | HSN ${item.hsnCode || "-"} | GST ${Number(item.gstRate || 0)}% | Taxable ${formatMoney(invoice.currency, item.taxableAmount || item.lineTotal)} | Tax ${formatMoney(invoice.currency, Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0))}`
-          : `${item.productName} x ${Number(item.quantity || 0)} - ${formatMoney(invoice.currency, item.lineTotal)}`
-    ),
-    "",
-    Number(invoice.processingFee || 0) > 0 ? `Processing fee (once): ${formatMoney(invoice.currency, invoice.processingFee)}` : "",
-    `Subtotal: ${formatMoney(invoice.currency, invoice.subtotal)}`,
-    Number(invoice.discountAmount || 0) > 0
-      ? `Discount: -${formatMoney(invoice.currency, invoice.discountAmount)}`
-      : "",
-    Number(invoice.smallCartFee || 0) > 0
-      ? `Small cart fee: ${formatMoney(invoice.currency, invoice.smallCartFee)}`
-      : "",
-    isGstReadySnapshot
-      ? `${deliveryLabel} (${deliveryTax.hsnSac || "HSN/SAC not set"}, GST ${Number(deliveryTax.gstRate || 0)}%): ${formatMoney(invoice.currency, invoice.deliveryFee)}`
-      : `${deliveryLabel}: ${formatMoney(invoice.currency, invoice.deliveryFee)}`,
-    isGstReadySnapshot ? `CGST: ${formatMoney(invoice.currency, taxSummary.cgstAmount)}` : "",
-    isGstReadySnapshot ? `SGST: ${formatMoney(invoice.currency, taxSummary.sgstAmount)}` : "",
-    isGstReadySnapshot ? `IGST: ${formatMoney(invoice.currency, taxSummary.igstAmount)}` : "",
-    isGstReadySnapshot ? `Total tax: ${formatMoney(invoice.currency, taxSummary.totalTaxAmount)}` : "",
-    `Total: ${formatMoney(invoice.currency, invoice.grandTotal || invoice.total)}`,
-    invoice.computerGeneratedText || "",
-  ]
-    .filter(Boolean)
-    .join("\n");
-  };
-
 export const sendInvoiceEmail = async ({ invoice }) => {
-  if (!invoice?.customer?.email) {
+  if (!invoice) return { status: "skipped", reason: "missing_invoice" };
+  if (!invoice.customer?.email?.trim()) {
     invoice.emailStatus = "skipped";
     invoice.emailError = "Missing customer email.";
     invoice.emailLastAttemptAt = new Date();
@@ -401,14 +182,27 @@ export const sendInvoiceEmail = async ({ invoice }) => {
   invoice.emailLastAttemptAt = new Date();
 
   try {
+    const document = await createInvoicePdf(invoice);
+    const label = getInvoiceDocumentLabel(invoice);
+    const title = `${label} ${invoice.invoiceNumber}`;
+    const greeting = invoice.customer.name ? `Hello ${invoice.customer.name},` : "Hello,";
+    const attachmentNote = `Your ${label.toLowerCase()} for your delivered Good Gut Hut order is attached as a PDF.`;
     await sendResendEmail({
       to: invoice.customer.email,
-      subject: `${invoice.invoiceLabel || "Invoice"} ${invoice.invoiceNumber} from ${
-        invoice.seller?.legalName || invoice.sellerName || INVOICE_SELLER_NAME
-      }`,
-      text: buildInvoiceText(invoice),
-      html: buildInvoiceHtml(invoice),
+      subject: `${title} | Good Gut Hut`,
+      text: `${greeting}\n\nThanks for choosing Good Gut! ${attachmentNote}`,
+      html: emailTemplate({
+        title,
+        subtitle: "Thanks for choosing Good Gut!",
+        contentHtml: `<p>${escapeHtml(greeting)}</p><p>${escapeHtml(attachmentNote)}</p>`,
+        footer: `Need help? Email ${config.mailgun.supportEmail}.`,
+        logoUrl: `https://${config.domainName}/icon.png`,
+      }),
       replyTo: config.mailgun.forwardRepliesTo,
+      attachments: [{
+        filename: getInvoicePdfFilename(invoice),
+        content: document.toString("base64"),
+      }],
     });
 
     invoice.emailStatus = "sent";
@@ -445,15 +239,17 @@ const createInvoiceFromSnapshot = async ({
   deliveryFeeBeforePerks = 0,
   appliedPerks = [],
   total = 0,
+  paymentStatus = "",
   deliveredAt = new Date(),
 }) => {
   await connectMongo();
 
-  const existingInvoice = await Invoice.findOne({
+  const sourceQuery = {
     "source.type": source.type,
     "source.id": source.id,
     "source.deliveryKey": source.deliveryKey,
-  });
+  };
+  const existingInvoice = await Invoice.findOne(sourceQuery);
 
   if (existingInvoice) {
     return { invoice: existingInvoice, created: false };
@@ -533,11 +329,11 @@ const createInvoiceFromSnapshot = async ({
   );
   const invoiceDate = new Date();
   const normalizedTotal = Number(total || 0);
-  const invoice = await Invoice.create({
+  const snapshot = {
     invoiceNumber: await getNextInvoiceNumber(invoiceDate),
     sellerName: seller.legalName,
     seller,
-    invoiceLabel: settings.invoiceLabel || "Invoice",
+    invoiceLabel: getInvoiceDocumentLabel({ seller, taxSummary }),
     snapshotVersion: 2,
     source,
     customer: normalizedCustomer,
@@ -555,12 +351,20 @@ const createInvoiceFromSnapshot = async ({
     total: normalizedTotal,
     grandTotal: roundMoney(normalizedTotal + taxSummary.totalTaxAmount),
     deliveredAt,
+    paymentStatus,
     invoiceDate,
     computerGeneratedText: settings.computerGeneratedText,
     emailStatus: "pending",
-  });
-
-  return { invoice, created: true };
+  };
+  try {
+    const invoice = await Invoice.create(snapshot);
+    return { invoice, created: true };
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const invoice = await Invoice.findOne(sourceQuery);
+    if (!invoice) throw error;
+    return { invoice, created: false };
+  }
 };
 
 export const createAndSendPreorderInvoice = async ({ preorder, sendEmail = true }) => {
@@ -570,6 +374,7 @@ export const createAndSendPreorderInvoice = async ({ preorder, sendEmail = true 
       type: "preorder",
       id: String(preorder.id || preorder._id),
       label: preorder.preorderWindowLabel || "Preorder",
+      orderNumber: preorder.orderNumber || "",
       deliveryKey: "final",
     },
     customer: {
@@ -589,7 +394,8 @@ export const createAndSendPreorderInvoice = async ({ preorder, sendEmail = true 
     deliveryFee: preorder.deliveryFee,
     deliveryFeeBeforePerks: preorder.deliveryFeeBeforePerks,
     appliedPerks: preorder.appliedPerks,
-    total: preorder.total || preorder.payment?.amount || preorder.subtotal,
+    total: preorder.total ?? preorder.payment?.amount ?? preorder.subtotal,
+    paymentStatus: preorder.payment?.status || "",
     deliveredAt,
   });
   const emailDelivery = created
@@ -615,6 +421,7 @@ export const createAndSendOrderPlanInvoice = async ({
       type: "order_plan",
       id: String(orderPlan.id || orderPlan._id),
       label: orderPlan.mode === "recurring" ? "Subscription" : "One-time order",
+      orderNumber: orderPlan.orderNumber || "",
       deliveryKey: orderPlan.mode === "recurring" ? recurringDeliveryKey : "final",
     },
     customer: {
@@ -632,7 +439,8 @@ export const createAndSendOrderPlanInvoice = async ({
     deliveryFee: orderPlan.deliveryFee,
     deliveryFeeBeforePerks: orderPlan.deliveryFeeBeforePerks,
     appliedPerks: orderPlan.appliedPerks,
-    total: cyclePricing?.total ?? (orderPlan.total || orderPlan.payment?.amount || orderPlan.subtotal),
+    total: cyclePricing?.total ?? orderPlan.total ?? orderPlan.payment?.amount ?? orderPlan.subtotal,
+    paymentStatus: orderPlan.payment?.status || "",
     deliveredAt,
   });
   const emailDelivery = created
@@ -648,7 +456,9 @@ export const createAndSendSubscriptionInvoice = async ({
   subscription,
   deliveryDate,
   deliveredAt = new Date(),
+  oldestProductionDate = "",
 }) => {
+  await assertOrderInventoryCanFulfill(subscription, deliveredAt, oldestProductionDate);
   const deliveryKey = toDateKey(deliveryDate || deliveredAt);
   const { invoice, created } = await createInvoiceFromSnapshot({
     source: {
@@ -667,7 +477,8 @@ export const createAndSendSubscriptionInvoice = async ({
     items: subscription.items || [],
     subtotal: subscription.subtotal,
     deliveryFee: subscription.deliveryFee,
-    total: subscription.total || subscription.billing?.amount || subscription.subtotal,
+    total: subscription.total ?? subscription.billing?.amount ?? subscription.subtotal,
+    paymentStatus: Number(subscription.billing?.paidCount) > 0 ? "paid" : "",
     deliveredAt,
   });
   const emailDelivery = created ? await sendInvoiceEmail({ invoice }) : { status: "already_created" };
@@ -680,6 +491,7 @@ export const createAndSendRouteDeliveryInvoice = async ({
   sourceId,
   deliveryDate,
   deliveredAt = new Date(),
+  oldestProductionDate = "",
 }) => {
   await connectMongo();
 
@@ -690,7 +502,7 @@ export const createAndSendRouteDeliveryInvoice = async ({
       throw new Error("Subscription not found.");
     }
 
-    return createAndSendSubscriptionInvoice({ subscription, deliveryDate, deliveredAt });
+    return createAndSendSubscriptionInvoice({ subscription, deliveryDate, deliveredAt, oldestProductionDate });
   }
 
   if (sourceType === "order_plan") {
@@ -700,6 +512,12 @@ export const createAndSendRouteDeliveryInvoice = async ({
       throw new Error("Order not found.");
     }
 
+    const dispatchedAt = orderPlan.status === "shipped" ? orderPlan.shipment?.shippedAt : null;
+    await assertOrderInventoryCanFulfill(
+      orderPlan,
+      dispatchedAt || new Date(),
+      dispatchedAt && orderPlan.shipment?.oldestProductionDate || oldestProductionDate
+    );
     orderPlan.deliveredAt = deliveredAt;
     return createAndSendOrderPlanInvoice({ orderPlan, deliveryDate });
   }

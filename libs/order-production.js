@@ -29,8 +29,12 @@ export const getInventoryFulfilledSkuSet = (order = {}) => {
 
 export const getMadeToOrderItems = (order = {}) => {
   const inventory = getInventoryQuantities(order);
+  const inventoryOnlySkus = new Set((order.inventory?.items || [])
+    .filter((item) => item.inventoryOnly)
+    .map((item) => normalizeSku(item.sku)));
   return (Array.isArray(order.items) ? order.items : []).flatMap((item) => {
     const sku = normalizeSku(item?.sku);
+    if (inventoryOnlySkus.has(sku)) return [];
     const ordered = quantity(item?.quantity);
     const fromInventory = Math.min(ordered, inventory.get(sku) || 0);
     inventory.set(sku, Math.max(0, (inventory.get(sku) || 0) - fromInventory));

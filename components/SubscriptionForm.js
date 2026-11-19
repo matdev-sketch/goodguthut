@@ -22,10 +22,10 @@ import {
   listPlannedSubscriptionDeliveryDates,
   listAvailableSubscriptionStartDates,
 } from "@/libs/subscription-schedule";
-import { MAX_TOTAL_QTY, ONE_TIME_MIN_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuOrderQuantityLimit, ONE_TIME_MIN_TOTAL_QTY } from "@/libs/order-quantity";
 import { calculateSmallCartFee, SMALL_CART_FEE_MAX_QTY } from "@/libs/cart-fee";
 
-const MAX_QTY = MAX_TOTAL_QTY;
+const STOREFRONT_BAG_KEY = "ggh-storefront-bag";
 const LOCKED_SUBSCRIPTION_CADENCE = "weekly";
 const getScrollBehavior = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 const normalizeDiscountCode = (value = "") => String(value).trim().toUpperCase().replace(/\s+/g, "");
@@ -35,6 +35,7 @@ const buildRecurringEligibility = ({
   cadence = "",
   durationWeeks = 0,
   startDate = "",
+  recurringMinTotalQuantity = 6,
 }) => {
   if (selectedItems.length === 0) {
     return { isEligible: false, reason: "" };
@@ -45,10 +46,10 @@ const buildRecurringEligibility = ({
     0
   );
 
-  if (totalQuantity !== 6) {
+  if (totalQuantity < recurringMinTotalQuantity) {
     return {
       isEligible: false,
-      reason: "Subscriptions include exactly six kanji bottles each week.",
+      reason: `Subscriptions include at least ${recurringMinTotalQuantity} ${recurringMinTotalQuantity === 1 ? "bottle" : "bottles"} per week.`,
     };
   }
 
@@ -72,7 +73,7 @@ const buildRecurringEligibility = ({
   if (!plannedDeliveryDates.length) {
     return {
       isEligible: false,
-      reason: "Choose a valid first delivery date.",
+      reason: "There are no delivery dates available for these items.",
     };
   }
 
@@ -327,6 +328,8 @@ export default function SubscriptionForm({
   const [wantsRecurring, setWantsRecurring] = useState(mode === "edit");
   const isShopFlow = mode === "create" && !enableAdminManualOrders;
   const [showCheckoutDetails, setShowCheckoutDetails] = useState(false);
+  const [bagLoaded, setBagLoaded] = useState(false);
+  const canChooseDeliveryDate = mode === "create" && enableAdminManualOrders;
   const checkoutDetailsRef = useRef(null);
   const checkoutHeadingRef = useRef(null);
   const orderBasketRef = useRef(null);
@@ -415,7 +418,6 @@ export default function SubscriptionForm({
     enableAdminManualOrders ? "mark_paid" : "collect_later"
   );
   const [qrOrder, setQrOrder] = useState(null);
-  const initialEmailRef = useRef(initialValues?.email || "");
   const isCompletingPaymentRef = useRef(false);
   const selectionSectionRef = useRef(null);
   const comboSelectionRef = useRef(null);
@@ -488,7 +490,6 @@ export default function SubscriptionForm({
           initialValues?.billing?.status === "cancelled"
       )
     );
-    initialEmailRef.current = initialValues.email || "";
     setStartDate(initialValues.startDate || fallbackStartDate);
   }, [catalogItems, comboOptions, fallbackStartDate, initialSelectionMode, initialValues, mode]);
 
@@ -511,6 +512,8 @@ export default function SubscriptionForm({
           skuType: item.skuType || "perennial",
           recurringCutoffDate: String(item.recurringCutoffDate || "").trim(),
           inventoryTrackingEnabled: item.inventoryTrackingEnabled === true,
+          inventoryOnly: item.inventoryOnly === true,
+          maximumOrderQuantity: item.maximumOrderQuantity,
           inventoryAvailable:
             item.inventoryAvailable === null || item.inventoryAvailable === undefined
               ? null
@@ -519,6 +522,35 @@ export default function SubscriptionForm({
         })),
     [catalogItems]
   );
+
+  useEffect(() => {
+    if (!isShopFlow || bagLoaded || !lineup.length) return;
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(STOREFRONT_BAG_KEY) || "null");
+      if (saved) {
+        const restored = lineup.flatMap((product) => {
+          const quantity = Number(saved.cart?.[product.sku]);
+          return product.status === "active" && Number.isSafeInteger(quantity) && quantity > 0
+            ? [[product.sku, quantity]] : [];
+        });
+        setCart(Object.fromEntries(restored));
+        if (saved.isSubscription) setWantsRecurring(true);
+        if (PREPAID_SUBSCRIPTION_WEEKS.includes(saved.durationWeeks)) setDurationWeeks(saved.durationWeeks);
+      }
+    } catch {
+      // Checkout still works when the browser blocks storage.
+    }
+    setBagLoaded(true);
+  }, [bagLoaded, isShopFlow, lineup]);
+
+  useEffect(() => {
+    if (!isShopFlow || !bagLoaded) return;
+    try {
+      window.sessionStorage.setItem(STOREFRONT_BAG_KEY, JSON.stringify({ cart, isSubscription: isRecurringMode, durationWeeks }));
+    } catch {
+      // The in-memory bag remains available on this page.
+    }
+  }, [bagLoaded, cart, durationWeeks, isRecurringMode, isShopFlow]);
 
   const selectedComboBreakdown = useMemo(
     () =>
@@ -595,8 +627,10 @@ export default function SubscriptionForm({
     deliveryDaysOfWeek,
     minimumLeadDays: orderMinimumLeadDays,
   }), [deliveryDaysOfWeek, orderMinimumLeadDays]);
-  const effectiveStartDate = effectiveStartDateOptions.some((option) => option.value === startDate)
-    ? startDate : effectiveStartDateOptions[0]?.value || "";
+  const effectiveStartDate = mode === "edit" && initialValues?.startDate
+    ? initialValues.startDate
+    : canChooseDeliveryDate && effectiveStartDateOptions.some((option) => option.value === startDate)
+      ? startDate : effectiveStartDateOptions[0]?.value || "";
 
   const totalQuantity = useMemo(
     () => selectedItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0),
@@ -616,8 +650,8 @@ export default function SubscriptionForm({
   const fullAddress = buildFullAddress(customer.addressLine2, customer.address);
   const subtotal = weeklySubtotal * (isPrepaidMode ? durationWeeks : 1);
   const eligibleSubscriptionCombos = useMemo(
-    () => getEligiblePrepaidSubscriptionCombos(comboOptions, catalogItems, durationWeeks),
-    [catalogItems, comboOptions, durationWeeks]
+    () => getEligiblePrepaidSubscriptionCombos(comboOptions, catalogItems, recurringMinTotalQuantity),
+    [catalogItems, comboOptions, recurringMinTotalQuantity]
   );
   const subscriptionDiscount = isPrepaidMode && appliedDiscount?.code === "TRAYA" && durationWeeks !== 1
     ? calculatePrepaidSubscriptionPrice({ weeklySubtotal, durationWeeks, code: "TRAYA" }).discount : null;
@@ -641,9 +675,12 @@ export default function SubscriptionForm({
   );
   const getSkuMaxSelectable = (sku) => {
     const item = lineupBySku.get(sku);
-    return item?.status === "active" ? MAX_QTY : 0;
+    if (isPrepaidMode && item?.category !== "kanji") return 0;
+    return getSkuOrderQuantityLimit(item, { isSubscription: isRecurringMode });
   };
-  const getComboMaxSelectable = () => MAX_QTY;
+  const getComboMaxSelectable = (combo) => combo?.items?.length
+    ? Math.min(...combo.items.map((item) => Math.floor(getSkuMaxSelectable(item.sku) / item.quantity)))
+    : 0;
   const recurringEligibility = useMemo(
     () =>
       buildRecurringEligibility({
@@ -666,7 +703,7 @@ export default function SubscriptionForm({
     (option) => option.value === effectiveStartDate
   );
   const minimumQuantityForMode = isRecurringMode
-    ? 6
+    ? recurringMinTotalQuantity
     : ONE_TIME_MIN_TOTAL_QTY;
   const nextDeliveryDate = useMemo(
     () =>
@@ -779,10 +816,10 @@ export default function SubscriptionForm({
     };
 
     if (effectiveSelectionMode === "combo" && selectedComboBreakdown.length === 0) {
-      addError("selection", "Please add at least one ready-to-go set.");
+      addError("selection", "Please add at least one product.");
     } else if (selectedItems.length === 0) {
       addError("selection", isRecurringMode
-        ? "Choose a ready-to-go set."
+        ? "Choose kanji for your weekly delivery."
         : "Choose a set or add a few bottles before continuing.");
     }
 
@@ -791,8 +828,8 @@ export default function SubscriptionForm({
         "quantity",
         `Please choose at least ${minimumQuantityForMode} bottle${minimumQuantityForMode === 1 ? "" : "s"}.`
       );
-    } else if (totalQuantity > MAX_TOTAL_QTY) {
-      addError("quantity", `Please bring this down to ${MAX_TOTAL_QTY} bottles or fewer.`);
+    } else if (selectedItems.length > 12) {
+      addError("quantity", "Choose up to 12 different products.");
     }
 
     const unavailableItem = selectedItems.find(
@@ -801,7 +838,7 @@ export default function SubscriptionForm({
     if (unavailableItem) {
       addError(
         "quantity",
-        `${unavailableItem.productName || unavailableItem.sku} does not have enough available stock for this order${isRecurringMode ? " and its full delivery plan" : ""}.`
+        `${unavailableItem.productName || unavailableItem.sku} is unavailable at that quantity. Check its order limit and available stock.`
       );
     }
 
@@ -824,7 +861,7 @@ export default function SubscriptionForm({
       addError("name", "Please enter your name.");
     }
 
-    if (!customer.email.trim() && !canUseAdminPaymentOptions) {
+    if (!customer.email.trim()) {
       addError("email", "Please enter your email address.");
     }
 
@@ -946,13 +983,13 @@ export default function SubscriptionForm({
       remove(
         "quantity",
         totalQuantity >= minimumQuantityForMode &&
-          totalQuantity <= MAX_TOTAL_QTY &&
+          selectedItems.length <= 12 &&
           (!isRecurringMode || recurringEligibility.isEligible)
       );
       remove("duration", isOneTimeMode || durationIsValid);
       remove("deliveryDate", Boolean(effectiveStartDate));
       remove("name", Boolean(customer.name.trim()));
-      remove("email", canUseAdminPaymentOptions || Boolean(customer.email.trim()));
+      remove("email", Boolean(customer.email.trim()));
       remove("phone", Boolean(customer.phone.trim()));
       remove("address", Boolean(customer.address.trim()));
       remove(
@@ -968,7 +1005,6 @@ export default function SubscriptionForm({
     customer.email,
     customer.name,
     customer.phone,
-    canUseAdminPaymentOptions,
     deliveryConfigured,
     deliveryError,
     durationIsValid,
@@ -1285,19 +1321,20 @@ export default function SubscriptionForm({
     event.preventDefault();
     setError("");
     setSuccessMessage("");
+    setDidEmailChange(false);
     const nextSubmitAction =
       event?.nativeEvent?.submitter?.value === "manual_without_payment"
         ? "manual_without_payment"
         : canUseAdminPaymentOptions ? "qr" : "checkout";
     setActiveSubmitAction(nextSubmitAction);
 
-    if (isRecurringMode && mode === "create") {
+    if (isPrepaidMode) {
       if (selectedItems.length === 0) {
-        setFieldErrors((current) => ({ ...current, selection: "Choose a ready-to-go set." }));
+        setFieldErrors((current) => ({ ...current, selection: "Choose kanji for your weekly delivery." }));
         window.setTimeout(() => scrollToCheckoutIssue("selection"), 0);
         return;
       }
-      try { assertSubscriptionBox(selectedItems, catalogItems, durationWeeks); }
+      try { assertSubscriptionBox(selectedItems, catalogItems, recurringMinTotalQuantity); }
       catch (boxError) {
         setFieldErrors((current) => ({ ...current, selection: boxError.message }));
         window.setTimeout(() => scrollToCheckoutIssue("selection"), 0);
@@ -1354,7 +1391,7 @@ export default function SubscriptionForm({
             addressSessionToken,
             cadence,
             durationWeeks: isOneTimeMode ? 0 : durationWeeks,
-            startDate: effectiveStartDate,
+            startDate: canChooseDeliveryDate ? effectiveStartDate : undefined,
             selectionMode: submissionSelectionMode,
             comboId: submissionComboId,
             items: selectedItems,
@@ -1386,6 +1423,7 @@ export default function SubscriptionForm({
       }
 
       const data = await response.json();
+      setDidEmailChange(Boolean(customer.email.trim() && data.emailChanged && data.editLinkEmailSent));
 
       if (nextSubmitAction === "qr") {
         if (!data.qrPayment || !data.orderPlan?.payment?.qrCodeId) throw new Error("Razorpay QR payment is unavailable for this order.");
@@ -1412,9 +1450,7 @@ export default function SubscriptionForm({
         applySubscriptionState(data.subscription);
       }
 
-      if (customer.email.trim().toLowerCase() !== initialEmailRef.current.trim().toLowerCase()) {
-        setDidEmailChange(true);
-      }
+
     } catch (submitError) {
       setError(submitError.message || "Something went wrong.");
     } finally {
@@ -1568,7 +1604,8 @@ export default function SubscriptionForm({
         deliveryFee={effectiveDeliveryFee}
         hasDeliveryQuote={hasDeliveryQuote}
         eligibility={recurringEligibility}
-        maxQuantity={MAX_TOTAL_QTY}
+        recurringMinTotalQuantity={recurringMinTotalQuantity}
+        getSkuMaxSelectable={getSkuMaxSelectable}
         basketRef={orderBasketRef}
         validationMessage={fieldErrors.selection || fieldErrors.quantity || ""}
         onContinue={() => {
@@ -1586,7 +1623,7 @@ export default function SubscriptionForm({
             <p className="mt-2 text-sm text-[#53675d]">Choose a one-time order or a prepaid weekly kanji subscription for this customer.</p>
           ) : (
             <>
-              <p className="mt-2 text-sm text-[#53675d]">Choose a ready-to-go six-bottle set for each weekly delivery.</p>
+              <p className="mt-2 text-sm text-[#53675d]">Choose a ready-to-go bag or build a mix for each weekly delivery.</p>
               <p className="mt-2 text-sm text-[#53675d]">Choose Trial, 2 weeks, or 4 weeks and pay once upfront, with a single ₹50 processing fee and delivery included. No automatic renewal.</p>
             </>
           )}
@@ -1602,10 +1639,10 @@ export default function SubscriptionForm({
               type="button"
               aria-pressed={isRecurringMode}
               className="btn btn-outline"
-              disabled={!eligibleSubscriptionCombos.length}
+              disabled={!lineup.some((item) => item.category === "kanji" && item.status === "active" && !item.inventoryOnly)}
               onClick={() => {
                 if (!isRecurringMode) {
-                  setWantsRecurring(true); setSelectionMode("combo"); setComboCart({});
+                  setWantsRecurring(true); setSelectionMode("custom"); setComboCart({});
                   setCart(buildCartFromCatalog(catalogItems, []));
                   setAppliedDiscount(null); setDiscountCodeInput("");
                 }
@@ -1618,12 +1655,13 @@ export default function SubscriptionForm({
             </button>
           </div>}
           {enableAdminManualOrders && isRecurringMode && (
-            <p className="mt-4 text-sm text-[#53675d]">Six kanji bottles each week for Trial, 2 weeks, or 4 weeks. One payment covers the full plan, the ₹50 processing fee, and delivery.</p>
+            <p className="mt-4 text-sm text-[#53675d]">Choose at least {recurringMinTotalQuantity} kanji {recurringMinTotalQuantity === 1 ? "bottle" : "bottles"} per week for a trial, 2 weeks, or 4 weeks. Pay once, including the ₹50 processing fee and delivery.</p>
           )}
           {isRecurringMode && (
             <div id="subscription-sets" className="mt-6 scroll-mt-24">
               <h3 className="text-lg font-semibold text-[#2f4a3e]">Ready-to-go sets</h3>
-              <p className="mt-1 text-sm text-[#53675d]">Choose one of our prepared six-bottle sets for each weekly delivery.</p>
+              <p className="mt-1 text-sm text-[#53675d]">Pick a ready-to-go bag below, or build your own mix.</p>
+              <button type="button" className="btn btn-sm btn-outline mt-3" onClick={selectCustomOrders}>Build a custom bag</button>
               {eligibleSubscriptionCombos.length > 0 ? (
                 <div ref={comboSelectionRef} className="mt-4 grid grid-cols-1 gap-4 scroll-mt-24 md:grid-cols-2 xl:grid-cols-3">
                   {eligibleSubscriptionCombos.map((combo) => {
@@ -1700,7 +1738,7 @@ export default function SubscriptionForm({
             </p>
           </div>
           <div className="badge border-[#d1c4b0] bg-[#f7f1e6] text-[#2f5d49]">
-            4 to {MAX_TOTAL_QTY} bottles
+            {isRecurringMode ? `${recurringMinTotalQuantity}+ bottles per delivery` : "Choose your quantities"}
           </div>
         </div>
 
@@ -1766,7 +1804,6 @@ export default function SubscriptionForm({
               const canUseComboInCurrentMode = !(isRecurringMode && seasonalIneligibility);
               const comboInventoryMaximum = getComboMaxSelectable(combo);
               const hasInventoryForNextCombo = (combo.items || []).every((item) => {
-                if (item.inventoryTrackingEnabled !== true) return true;
                 const selectedQuantity = Number(
                   selectedItems.find((selected) => selected.sku === item.sku)?.quantity || 0
                 );
@@ -1779,8 +1816,7 @@ export default function SubscriptionForm({
                 !billingLocked &&
                 canUseComboInCurrentMode &&
                 comboQty < comboInventoryMaximum &&
-                hasInventoryForNextCombo &&
-                totalQuantity + Number(combo.totalQuantity || 0) <= MAX_TOTAL_QTY;
+                hasInventoryForNextCombo;
 
               return (
                 <article
@@ -1910,7 +1946,7 @@ export default function SubscriptionForm({
                 Custom Orders
               </div>
               <p className="mt-2 max-w-2xl text-sm leading-7 text-[#53675d]">
-                Choose any mix of drinks you like, up to {MAX_TOTAL_QTY} bottles in each delivery. Orders of 3 bottles or fewer include a small cart fee.
+                {isRecurringMode ? `Choose at least ${recurringMinTotalQuantity} kanji ${recurringMinTotalQuantity === 1 ? "bottle" : "bottles"} per week.` : "Choose a mix from the menu. One-time orders of 3 bottles or fewer include a small cart fee."}
               </p>
             </div>
             <div className="badge border-[#d1c4b0] bg-[#f7f1e6] text-[#2f5d49]">
@@ -2032,7 +2068,7 @@ export default function SubscriptionForm({
         noValidate
         className={`min-w-0 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0]/96 p-4 shadow-xl sm:rounded-[28px] sm:p-6 md:p-8 ${isShopFlow && showCheckoutDetails ? "shop-details-enter" : ""}`}
       >
-        {isShopFlow && <div className="mb-6"><p className="shop-eyebrow">THE LAST LITTLE STEP</p><h2 id="delivery-checkout-title" ref={checkoutHeadingRef} tabIndex={-1} className="mt-2 text-2xl font-semibold">Where should we bring the good?</h2><p className="mt-2 text-sm text-[#53675d]">Choose a delivery date and add your details. Your full order travels on the same run.</p></div>}
+        {isShopFlow && <div className="mb-6"><p className="shop-eyebrow">THE LAST LITTLE STEP</p><h2 id="delivery-checkout-title" ref={checkoutHeadingRef} tabIndex={-1} className="mt-2 text-2xl font-semibold">Where should we bring the good?</h2><p className="mt-2 text-sm text-[#53675d]">Add your address and contact details.</p></div>}
         <div className="grid min-w-0 grid-cols-1 gap-6">
           <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
             {isRecurringMode && !isShopFlow && (
@@ -2052,7 +2088,7 @@ export default function SubscriptionForm({
                   </button>
                 </div>
                 <div className="mt-2 text-xs text-[#6b7d74]">
-                  Six bottles delivered each week.
+                  Your selected bottles are delivered each week.
                 </div>
               </div>
             )}
@@ -2082,7 +2118,7 @@ export default function SubscriptionForm({
                           if (
                             mode === "create" &&
                             selectedCombo &&
-                            !getEligiblePrepaidSubscriptionCombos([selectedCombo], catalogItems, option).length
+                            !getEligiblePrepaidSubscriptionCombos([selectedCombo], catalogItems, recurringMinTotalQuantity).length
                           ) {
                             setComboCart({});
                             setSelectionMode("combo");
@@ -2097,16 +2133,13 @@ export default function SubscriptionForm({
                         }}
                       >
                         {formatSubscriptionDuration(option)}
-                        {mode === "create" && <span className="mt-1 block text-xs">{option * 6} bottles · {currency} {calculatePrepaidSubscriptionPrice({ weeklySubtotal, durationWeeks: option }).total.toFixed(2)}</span>}
+                        {mode === "create" && <span className="mt-1 block text-xs">{option * totalQuantity} bottles · {currency} {calculatePrepaidSubscriptionPrice({ weeklySubtotal, durationWeeks: option }).total.toFixed(2)}</span>}
                       </button>
                     );
                   })}
                 </div>
                 <div className="mt-2 text-xs text-[#6b7d74]">
                   Pay the full amount upfront. We will email you near the end to invite you to renew.
-                </div>
-                <div className="mt-2 text-xs text-[#6b7d74]">
-                  Delivery takes 4 to 5 working days.
                 </div>
                 {fieldErrors.duration && (
                   <div className={fieldErrorClass}>{fieldErrors.duration}</div>
@@ -2116,7 +2149,7 @@ export default function SubscriptionForm({
                 )}
               </div>
             )}
-            <div
+            {canChooseDeliveryDate && <div
               ref={deliveryDateRef}
               className="md:col-span-2 rounded-2xl border border-[#ddcfb6] bg-[#fffdf8] p-4 text-sm text-[#365244]"
             >
@@ -2128,9 +2161,6 @@ export default function SubscriptionForm({
                         ? `Your delivery date is ${selectedStartDateOption.label}.`
                         : `Your first delivery is set for ${selectedStartDateOption.label}.`
                       : "We don't have a delivery date available in the next 30 days yet."}
-                  </div>
-                  <div className="mt-1 text-xs text-[#6b7d74]">
-                    Delivery takes 4 to 5 working days.
                   </div>
                   {isRecurringMode &&
                     nextDeliveryDate &&
@@ -2175,7 +2205,7 @@ export default function SubscriptionForm({
               {fieldErrors.deliveryDate && (
                 <div className={fieldErrorClass}>{fieldErrors.deliveryDate}</div>
               )}
-            </div>
+            </div>}
             <label className="form-control">
               <div className="label">
                 <span className="label-text text-[#365244]">Name *</span>
@@ -2199,7 +2229,7 @@ export default function SubscriptionForm({
             <label className="form-control">
               <div className="label">
                 <span className="label-text text-[#365244]">
-                  Email {canUseAdminPaymentOptions ? "(optional)" : "*"}
+                  Email *
                 </span>
               </div>
               <input
@@ -2213,7 +2243,7 @@ export default function SubscriptionForm({
                   setCustomer((prev) => ({ ...prev, email: event.target.value }));
                   clearFieldErrors("email");
                 }}
-                required={!canUseAdminPaymentOptions}
+                required
                 disabled={billingLocked}
               />
               {fieldErrors.email && (
@@ -2354,7 +2384,7 @@ export default function SubscriptionForm({
                     ? selectedComboBreakdown.length > 0
                       ? `You have selected ${selectedComboBreakdown.length} ready-to-go set${selectedComboBreakdown.length === 1 ? "" : "s"}.`
                       : "Choose one or more ready-to-go sets to continue."
-                    : isRecurringMode ? "Choose a ready-to-go set for each weekly delivery." : "You are creating a custom order from the current menu."}
+                    : isRecurringMode ? "These items are included in each weekly delivery." : "These items are included in this delivery."}
                 </p>
               </div>
               <div className="badge border-[#d1c4b0] bg-[#f7f1e6] text-[#2f5d49]">
@@ -2364,22 +2394,10 @@ export default function SubscriptionForm({
 
             {selectedItems.length === 0 ? (
               <p className="mt-4 text-sm opacity-70">
-                {isRecurringMode ? "Nothing selected yet. Choose a ready-to-go set to continue." : "Nothing selected yet. Choose a set or add a few bottles to continue."}
+                {isRecurringMode ? "Add kanji to continue." : "Add an item to continue."}
               </p>
             ) : (
               <div className="mt-4 space-y-4">
-                {effectiveSelectionMode === "combo" && selectedComboBreakdown.length > 0 && (
-                  <OrderSummaryItems
-                    label="Set"
-                    currency={currency}
-                    items={selectedComboBreakdown.map((combo) => ({
-                      id: combo.id,
-                      name: combo.name,
-                      quantity: combo.quantity,
-                      total: Number(combo.subtotal || 0) * Number(combo.quantity || 0),
-                    }))}
-                  />
-                )}
                 <OrderSummaryItems
                   label="Item"
                   currency={currency}
@@ -2406,31 +2424,43 @@ export default function SubscriptionForm({
                   <span>{formatSubscriptionDuration(durationWeeks)}</span>
                 </div>
               )}
-              {effectiveStartDate && (
+              {isShopFlow && (
+                <div ref={deliveryDateRef} className="flex flex-wrap justify-between gap-2">
+                  <span>{isOneTimeMode ? "Delivery estimate" : "First delivery estimate"}</span>
+                  <strong>{effectiveStartDate ? "4–5 working days" : "No delivery runs available"}</strong>
+                  {fieldErrors.deliveryDate && <p className={`basis-full ${fieldErrorClass}`}>{fieldErrors.deliveryDate}</p>}
+                </div>
+              )}
+              {mode === "edit" && initialValues?.nextDeliveryDate && (
+                <div className="flex justify-between gap-4">
+                  <span>Next scheduled delivery</span>
+                  <span className="text-right">{formatSubscriptionDate(initialValues.nextDeliveryDate)}</span>
+                </div>
+              )}
+              {canChooseDeliveryDate && effectiveStartDate && (
                 <div className="flex justify-between gap-4">
                   <span>{isOneTimeMode ? "Delivery date" : "First delivery"}</span>
                   <span className="text-right">{formatSubscriptionDate(effectiveStartDate)}</span>
                 </div>
               )}
-              {isRecurringMode && nextDeliveryDate && nextDeliveryDate !== effectiveStartDate && (
+              {canChooseDeliveryDate && isRecurringMode && nextDeliveryDate && nextDeliveryDate !== effectiveStartDate && (
                 <div className="flex justify-between gap-4">
                   <span>Next delivery after that</span>
                   <span className="text-right">{formatSubscriptionDate(nextDeliveryDate)}</span>
                 </div>
               )}
               <div className="flex justify-between">
-                <span>{isRecurringMode ? `Bottles (${6 * durationWeeks} total)` : "Subtotal"}</span>
+                <span>{isRecurringMode ? `Bottles (${totalQuantity * durationWeeks} total)` : "Subtotal"}</span>
                 <span>{currency} {subtotal.toFixed(2)}</span>
               </div>
               {(mode === "create" || isOneTimeMode) && (
-                <div className="rounded-xl border border-[#ddcfb6] bg-[#f7f1e6] p-3">
-                  <div className="flex flex-col gap-3 md:flex-row md:items-end">
-                    <label className="form-control flex-1">
-                      <div className="label py-0">
-                        <span className="label-text text-[#365244]">Discount code</span>
-                      </div>
+                <details className="border-y border-[#ddcfb6] py-2 text-sm">
+                  <summary className="cursor-pointer text-[#365244]">{appliedDiscount?.code ? `Discount code: ${appliedDiscount.code}` : "Have a discount code?"}</summary>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <label className="form-control min-w-0 flex-1">
+                      <span className="sr-only">Discount code</span>
                       <input
-                        className="input input-bordered bg-[#fffdf8]"
+                        className="input input-sm input-bordered w-full bg-[#fffdf8]"
                         value={discountCodeInput}
                         onChange={(event) => {
                           const nextValue = event.target.value;
@@ -2446,7 +2476,7 @@ export default function SubscriptionForm({
                     </label>
                     <button
                       type="button"
-                      className="btn btn-outline"
+                      className="btn btn-sm btn-outline"
                       disabled={
                         billingLocked ||
                         isApplyingDiscount ||
@@ -2464,7 +2494,7 @@ export default function SubscriptionForm({
                     </div>
                   )}
                   {discountError && <div className="mt-2 text-sm text-error">{discountError}</div>}
-                </div>
+                </details>
               )}
               {discountAmount > 0 && (
                 <div className="flex justify-between text-success">
@@ -2547,9 +2577,6 @@ export default function SubscriptionForm({
               {!deliveryError && needsAddressSelection && (
                 <div className="text-[#6b7d74]">Please choose one of the suggested addresses to continue.</div>
               )}
-              {totalQuantity > MAX_TOTAL_QTY && (
-                <div className="text-error">Please bring this down to {MAX_TOTAL_QTY} bottles or fewer.</div>
-              )}
               <div className="flex justify-between text-base font-semibold">
                 <span>{mode === "edit" ? "Total per delivery" : "Total due now"}</span>
                 <span>{discountAmount > 0 && <del className="mr-2 text-sm font-normal opacity-60">{currency} {(total + discountAmount).toFixed(2)}</del>}{currency} {total.toFixed(2)}</span>
@@ -2586,7 +2613,7 @@ export default function SubscriptionForm({
             </div>
           )}
 
-          {didEmailChange && (
+          {didEmailChange && customer.email.trim() && (
             <div className="rounded-2xl border border-[#ddcfb6] bg-[#f7f1e6] px-4 py-4 text-sm text-[#52655b]">
               We have sent a fresh update link to your new email address.
             </div>

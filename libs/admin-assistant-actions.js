@@ -7,9 +7,10 @@ import {
 import { recalculatePreorderWindowRouteSnapshot } from "@/libs/preorder-route-planner";
 import { recalculateSubscriptionRouteSnapshots } from "@/libs/subscription-route-planner";
 import { reserveNextOrderNumber } from "@/libs/order-numbers";
-import { MAX_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 import { createAndSendOrderPlanInvoice, createAndSendPreorderInvoice } from "@/libs/invoices";
 import { listPlannedSubscriptionDeliveryDates } from "@/libs/subscription-schedule";
+import { getEstimatedArrivalAt } from "@/libs/shipment-eta";
 import {
   isValidAddress,
   isValidEmail,
@@ -24,7 +25,7 @@ import OrderPlan from "@/models/OrderPlan";
 import Preorder from "@/models/Preorder";
 import Sku from "@/models/Sku";
 import {
-  canFulfillOrderInventory,
+  assertOrderInventoryCanFulfill,
   createOrderPlanWithInventory,
   releaseOrderInventory,
 } from "@/libs/inventory";
@@ -59,6 +60,19 @@ const updatePreorderStatus = async (proposal) => {
   if (["fulfilled", "cancelled"].includes(previousStatus) && proposal.requestedStatus !== previousStatus) {
     throw new AssistantActionError(`A ${previousStatus} preorder cannot be changed by the assistant.`);
   }
+  if (["shipped", "delivered"].includes(proposal.requestedStatus)) {
+    const dispatchedAt = proposal.requestedStatus === "delivered" ? preorder.shipment?.shippedAt : null;
+    try {
+      await assertOrderInventoryCanFulfill(
+        preorder,
+        dispatchedAt || new Date(),
+        dispatchedAt ? preorder.shipment?.oldestProductionDate : ""
+      );
+    } catch (error) {
+      if (error.code !== "ORDER_PRODUCTION_DATE_REQUIRED") throw error;
+      throw new AssistantActionError(`${error.message} Use the order’s delivery controls in Admin.`, error.code);
+    }
+  }
 
   if (proposal.requestedStatus === "delivered") {
     if (!["confirmed", "shipped"].includes(previousStatus)) {
@@ -71,7 +85,9 @@ const updatePreorderStatus = async (proposal) => {
     preorder.shipment = {
       ...(preorder.shipment?.toObject?.() || preorder.shipment || {}),
       shippedAt: now,
-      estimatedArrivalAt: preorder.fulfillmentMethod === "pickup" ? null : new Date(now.getTime() + 60 * 60 * 1000),
+      estimatedArrivalAt: preorder.fulfillmentMethod === "pickup" || preorder.shipment?.trackingLink
+        ? null
+        : getEstimatedArrivalAt(now),
     };
   }
   if (proposal.requestedStatus !== "delivered") preorder.status = proposal.requestedStatus;
@@ -126,10 +142,17 @@ const updateOrderPlanStatus = async (proposal, context = {}) => {
   const previousStatus = assertExpectedStatus(orderPlan, proposal);
   const nextStatus = proposal.requestedStatus;
 
-  if (["shipped", "delivered"].includes(nextStatus) && !canFulfillOrderInventory(orderPlan)) {
-    throw new AssistantActionError(
-      "Commit or resolve this order's inventory before fulfillment."
-    );
+  if (["shipped", "delivered"].includes(nextStatus)) {
+    const dispatchedAt = nextStatus === "delivered" && previousStatus === "shipped" ? orderPlan.shipment?.shippedAt : undefined;
+    try {
+      await assertOrderInventoryCanFulfill(orderPlan, dispatchedAt || new Date(), dispatchedAt ? orderPlan.shipment?.oldestProductionDate : "");
+    } catch (error) {
+      if (error.code === "ORDER_PRODUCTION_DATE_REQUIRED") {
+        throw new AssistantActionError(`${error.message} Use the order’s delivery controls in Admin.`, error.code);
+      }
+      if (!["INVENTORY_NOT_READY", "INVENTORY_BATCH_TOO_OLD"].includes(error.code)) throw error;
+      throw new AssistantActionError(error.message, error.code);
+    }
   }
 
   if (orderPlan.mode === "one_time") {
@@ -187,7 +210,7 @@ const updateOrderPlanStatus = async (proposal, context = {}) => {
     orderPlan.shipment = {
       ...(orderPlan.shipment?.toObject?.() || orderPlan.shipment || {}),
       shippedAt: now,
-      estimatedArrivalAt: new Date(now.getTime() + 60 * 60 * 1000),
+      estimatedArrivalAt: orderPlan.shipment?.trackingLink ? null : getEstimatedArrivalAt(now),
     };
   }
   if (nextStatus !== "delivered") {
@@ -260,7 +283,9 @@ const createManualOrder = async (proposal, context = {}) => {
   const orderKind = proposal.orderKind === "sample" ? "sample" : "manual";
   if (!isValidName(name)) throw new AssistantActionError("Enter a valid recipient name.");
   if ((orderKind === "manual" || phone) && !isValidPhone(phone)) throw new AssistantActionError("Enter a valid phone number.");
-  if (email && !isValidEmail(email)) throw new AssistantActionError("Enter a valid email address or leave it blank.");
+  if ((orderKind === "manual" || email) && !isValidEmail(email)) {
+    throw new AssistantActionError("Enter a valid customer email address.");
+  }
   if ((orderKind === "manual" || address) && !isValidAddress(address)) throw new AssistantActionError("Enter a valid delivery address.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) || Number.isNaN(new Date(`${deliveryDate}T12:00:00+05:30`).getTime())) {
     throw new AssistantActionError("Enter a valid delivery date in YYYY-MM-DD format.");
@@ -269,9 +294,9 @@ const createManualOrder = async (proposal, context = {}) => {
   const quantityBySku = new Map();
   for (const item of Array.isArray(proposal.items) ? proposal.items : []) {
     const sku = String(item?.sku || "").trim().toUpperCase();
-    const quantity = Math.round(Number(item?.quantity || 0));
-    if (!sku || quantity < 1 || quantity > 10) {
-      throw new AssistantActionError("Each order item needs an exact SKU and a quantity from 1 to 10.");
+    const quantity = Number(item?.quantity);
+    if (!sku || !Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new AssistantActionError("Each order item needs an exact SKU and a positive whole quantity.");
     }
     quantityBySku.set(sku, (quantityBySku.get(sku) || 0) + quantity);
   }
@@ -279,13 +304,6 @@ const createManualOrder = async (proposal, context = {}) => {
     throw new AssistantActionError("Add between 1 and 12 distinct products.");
   }
   const totalQuantity = [...quantityBySku.values()].reduce((sum, quantity) => sum + quantity, 0);
-  if (totalQuantity > MAX_TOTAL_QTY) {
-    throw new AssistantActionError(`Orders cannot include more than ${MAX_TOTAL_QTY} items.`);
-  }
-  if ([...quantityBySku.values()].some((quantity) => quantity > 10)) {
-    throw new AssistantActionError("A single SKU cannot exceed 10 units.");
-  }
-
   const skuCodes = [...quantityBySku.keys()];
   const skuDocs = await Sku.find({ sku: { $in: skuCodes }, status: "active" });
   const skuMap = new Map(skuDocs.map((sku) => [sku.sku, sku]));
@@ -294,6 +312,10 @@ const createManualOrder = async (proposal, context = {}) => {
   const items = skuCodes.map((skuCode) => {
     const sku = skuMap.get(skuCode);
     const quantity = quantityBySku.get(skuCode);
+    const maximum = getSkuMaximumOrderQuantity(sku);
+    if (quantity > maximum) {
+      throw new AssistantActionError(`SKU ${skuCode} is limited to ${maximum} per order.`);
+    }
     const unitPrice = Math.max(0, Number(sku.unitPrice || 0));
     return { sku: skuCode, productName: sku.name, quantity, unitPrice, lineTotal: unitPrice * quantity };
   });

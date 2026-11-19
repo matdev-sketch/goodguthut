@@ -65,7 +65,7 @@ const finishPaidOrder = async (order) => {
     ["confirmationEmailSentAt", "confirmationEmailClaimedAt", sendOrderPlanConfirmationEmail],
     ["adminOrderEmailSentAt", "adminOrderEmailClaimedAt", sendAdminOrderPlanConfirmedEmail],
   ]) {
-    if (order.notifications?.[field]) continue;
+    if (order.notifications?.[field] || (field === "confirmationEmailSentAt" && !order.email?.trim())) continue;
     const claim = await OrderPlan.findOneAndUpdate({
       _id: order.id,
       [`notifications.${field}`]: null,
@@ -91,7 +91,9 @@ export const syncAdminOrderQrPayment = async (order, { cancel = false } = {}) =>
   if (!isAdminQrOrder(order)) throw new Error("This is not an admin QR order.");
   if (order.payment.status === "paid") {
     // Inventory transitions are idempotent, including retries after a webhook failure.
-    if (order.inventory?.status === "held" || !order.notifications?.confirmationEmailSentAt || !order.notifications?.adminOrderEmailSentAt) return finishPaidOrder(order);
+    if (order.inventory?.status === "held" ||
+      (order.email?.trim() && !order.notifications?.confirmationEmailSentAt) ||
+      !order.notifications?.adminOrderEmailSentAt) return finishPaidOrder(order);
     return order;
   }
   let qr = await fetchRazorpayQrCode(order.payment.qrCodeId);

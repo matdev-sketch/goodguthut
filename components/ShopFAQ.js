@@ -2,12 +2,7 @@
 
 import { useId, useState } from "react";
 
-const questions = [
-  { title: "One-time or subscription?", answer: "Choose any products for a one-time order. For a subscription, build a mix of exactly six kanji bottles per week. Choose a one-week trial, two weeks, or four weeks. Pay upfront with delivery included and one ₹50 processing fee. There is no automatic renewal." },
-  { title: "When is my order made?", answer: "One-time orders use available stock first. Anything we do not have is brewed in the next production cycle. Subscriptions are always brewed fresh for your plan, including a one-week trial." },
-  { title: "How does delivery work?", answer: "Choose an available delivery date at checkout. One-time orders and subscriptions travel on the same scheduled delivery runs. Dates allow enough time to brew your chosen products fresh when needed." },
-  { title: "Something special in mind?", contact: true },
-];
+import { SUBSCRIPTION_PROCESSING_FEE } from "@/libs/prepaid-subscriptions";
 
 function Question({ title, answer, contact }) {
   const [open, setOpen] = useState(false);
@@ -24,6 +19,12 @@ function Question({ title, answer, contact }) {
   );
 }
 
-export default function ShopFAQ() {
+export default function ShopFAQ({ minimumSubscriptionQuantity = 6 }) {
+  const questions = [
+    { title: "One-time or subscription?", answer: `Try a single bottle or make a one-time bag. For a subscription, choose at least ${minimumSubscriptionQuantity} eligible kanji bottles per week and a one-, two-, or four-week plan. Pay upfront with delivery included and one ₹${SUBSCRIPTION_PROCESSING_FEE} processing fee. Your plan does not renew automatically.` },
+    { title: "What can I order?", answer: "The shop shows what you can add to your bag. Some items are limited to stock on hand. Kanji subscriptions are prepared in batches for each week of your plan." },
+    { title: "Where do you deliver?", answer: "We deliver to eligible addresses in Bengaluru. Enter your address at checkout to check delivery availability and any delivery fee." },
+    { title: "Something special in mind?", contact: true },
+  ];
   return <div className="shop-questions">{questions.map((question) => <Question key={question.title} {...question} />)}</div>;
 }

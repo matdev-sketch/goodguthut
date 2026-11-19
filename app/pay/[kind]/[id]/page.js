@@ -182,7 +182,7 @@ const reconcilePaidPaymentLink = async ({ kind, record }) => {
     console.error("Failed to refresh delivery route snapshots", routeError);
   }
 
-  if (!record.notifications?.confirmationEmailSentAt) {
+  if (record.email?.trim() && !record.notifications?.confirmationEmailSentAt) {
     try {
       await sendOrderPlanConfirmationEmail({ orderPlan: record });
       record.notifications = {

@@ -10,7 +10,10 @@ import {
   MAX_SUBSCRIPTION_MINIMUM_LEAD_DAYS,
   sanitizeMinimumLeadDays,
 } from "@/libs/subscription-schedule";
-import { sanitizeRecurringMinTotalQuantity } from "@/libs/order-quantity";
+import {
+  MAX_SUBSCRIPTION_MIN_TOTAL_QTY,
+  sanitizeRecurringMinTotalQuantity,
+} from "@/libs/order-quantity";
 
 const SKU_CATEGORY_OPTIONS = [
   {
@@ -256,14 +259,14 @@ export default function AdminSubscriptionScheduleManager({
           </div>
           <input
             type="number"
-            min="4"
-            max="24"
+            min="1"
+            max={MAX_SUBSCRIPTION_MIN_TOTAL_QTY}
+            step="1"
+            required
             className="input input-bordered"
             value={recurringMinTotalQuantity}
             onChange={(event) =>
-              setRecurringMinTotalQuantity(
-                sanitizeRecurringMinTotalQuantity(event.target.value)
-              )
+              setRecurringMinTotalQuantity(event.target.value)
             }
           />
           <div className="label">
@@ -278,7 +281,7 @@ export default function AdminSubscriptionScheduleManager({
             {isSaving ? "Saving..." : "Save schedule settings"}
           </button>
           <div className="text-sm opacity-70">
-            Customers will see: {formatDeliveryDaysOfWeek(deliveryDaysOfWeek)} with {formatMinimumLeadDays(minimumLeadDays)} notice, and recurring minimum {recurringMinTotalQuantity} bottles
+            Delivery runs: {formatDeliveryDaysOfWeek(deliveryDaysOfWeek)} with {formatMinimumLeadDays(minimumLeadDays)} notice. Weekly subscription minimum: {recurringMinTotalQuantity}.
           </div>
         </div>
 

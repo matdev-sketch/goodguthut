@@ -68,13 +68,13 @@ export const sendSubscriptionEditLinkEmail = async ({
     "",
     `How often: ${cadenceLabel}`,
     `How long: ${durationLabel}`,
-    subscription.comboName ? `Your set: ${subscription.comboName}` : "Your set: Build your own",
+    subscription.comboName ? `Your bag: ${subscription.comboName}` : "Your bag: Build your own",
     `Delivery days: ${deliveryDaysLabel}`,
     firstDeliveryLabel ? `First delivery: ${firstDeliveryLabel}` : "",
     nextDeliveryLabel ? `Next delivery: ${nextDeliveryLabel}` : "",
     `Minimum notice: ${formatMinimumLeadDays(subscription.minimumLeadDays || 0)}`,
     `Delivery address: ${subscription.normalizedDeliveryAddress || subscription.address}`,
-    itemSummaryText ? `Lineup: ${itemSummaryText}` : "",
+    itemSummaryText ? `What's in your bag: ${itemSummaryText}` : "",
     `Recurring total: ${subscription.currency || "INR"} ${Number(subscription.total || 0).toFixed(2)}`,
     "",
     "This link expires in 7 days. If it expires, you can request a fresh one from the manage-plan page.",
@@ -105,7 +105,7 @@ export const sendSubscriptionEditLinkEmail = async ({
             <td>${escapeHtml(durationLabel)}</td>
           </tr>
           <tr>
-            <td>Your set</td>
+            <td>Your bag</td>
             <td>${escapeHtml(subscription.comboName || "Build your own")}</td>
           </tr>
           <tr>
@@ -133,7 +133,7 @@ export const sendSubscriptionEditLinkEmail = async ({
             <td>${escapeHtml(`${subscription.currency || "INR"} ${Number(subscription.total || 0).toFixed(2)}`)}</td>
           </tr>
         </table>
-        ${itemSummaryHtml ? `<h2 class="section-title">What's in your set</h2><ul class="item-list">${itemSummaryHtml}</ul>` : ""}
+        ${itemSummaryHtml ? `<h2 class="section-title">What's in your bag</h2><ul class="item-list">${itemSummaryHtml}</ul>` : ""}
         <p>This link expires in 7 days. If it expires, you can request a fresh one using your email address.</p>
       `,
       footer: `Need help? Email ${config.mailgun.supportEmail}.`,

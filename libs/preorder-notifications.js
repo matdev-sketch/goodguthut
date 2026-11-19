@@ -1,6 +1,7 @@
 import config from "@/config";
 import { emailTemplate } from "@/libs/emailTemplate";
 import { sendResendEmail } from "@/libs/resend";
+import { formatShipmentArrival, getEstimatedArrivalAt } from "@/libs/shipment-eta";
 import { sendWhatsAppMessage } from "@/libs/whatsapp";
 
 const SUPPORT_PHONE = "+919916331569";
@@ -22,17 +23,6 @@ const formatDeliveryDate = (value) => {
 
   return new Date(value).toLocaleString("en-IN", {
     dateStyle: "medium",
-  });
-};
-
-const formatDateTime = (value) => {
-  if (!value) {
-    return "";
-  }
-
-  return new Date(value).toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
   });
 };
 
@@ -210,10 +200,12 @@ export const buildPreorderConfirmationNotifications = ({ preorder }) => {
   };
 };
 
-export const buildPreorderShippedNotifications = ({ preorder }) => {
+export const buildPreorderShippedNotifications = ({ preorder, sentAt }) => {
   const isPickup = isPickupPreorder(preorder);
   const trackingLink = preorder?.shipment?.trackingLink || "";
-  const estimatedArrivalAt = preorder?.shipment?.estimatedArrivalAt || null;
+  const estimatedArrivalAt = isPickup || trackingLink
+    ? null
+    : sentAt ? getEstimatedArrivalAt(sentAt) : preorder?.shipment?.estimatedArrivalAt || null;
   const greeting = preorder?.customerName ? `Hello ${preorder.customerName},` : "Hello,";
   const shippedLine = isPickup
     ? "Your Good Gut Hut order is ready for pickup."
@@ -228,7 +220,7 @@ export const buildPreorderShippedNotifications = ({ preorder }) => {
     : trackingLink
       ? `${shippedWhatsappConfig.trackingPrefix || "Track your order here:"} ${trackingLink}`
       : estimatedArrivalAt
-        ? `${shippedWhatsappConfig.etaPrefix || "Estimated arrival: around"} ${formatDateTime(estimatedArrivalAt)}.`
+        ? `${shippedWhatsappConfig.etaPrefix || "Estimated arrival: around"} ${formatShipmentArrival(estimatedArrivalAt)} IST.`
         : "";
   const notificationRecord = getNotificationRecord(preorder);
 
@@ -270,7 +262,7 @@ export const buildPreorderShippedNotifications = ({ preorder }) => {
                     : trackingLink
                       ? `<p><a href="${escapeHtml(trackingLink)}">Track your order here</a></p>`
                       : estimatedArrivalAt
-                        ? `<p><strong>Estimated arrival:</strong> ${escapeHtml(formatDateTime(estimatedArrivalAt))}</p>`
+                        ? `<p><strong>Estimated arrival:</strong> ${escapeHtml(formatShipmentArrival(estimatedArrivalAt))} IST</p>`
                         : ""
                 }
               `,
@@ -310,7 +302,9 @@ export const buildPreorderShippedNotifications = ({ preorder }) => {
                     buildTemplateComponent([
                       preorder?.customerName || "there",
                       itemSummaryInline || "Your order",
-                      trackingLink || formatDateTime(estimatedArrivalAt) || "Shipping update available",
+                      trackingLink || (estimatedArrivalAt
+                        ? `${formatShipmentArrival(estimatedArrivalAt)} IST`
+                        : "Shipping update available"),
                     ]),
                   ],
                 }
@@ -356,7 +350,8 @@ export const preparePreorderShippedNotifications = async ({ preorder }) => ({
 });
 
 export const sendPreorderShippedNotifications = async ({ preorder }) => {
-  const notifications = buildPreorderShippedNotifications({ preorder });
+  const sentAt = new Date();
+  const notifications = buildPreorderShippedNotifications({ preorder, sentAt });
   let emailDelivery = notifications.email.status === "pending" ? { status: "pending" } : notifications.email;
   let whatsappDelivery =
     notifications.whatsapp.status === "pending" ? { status: "pending" } : notifications.whatsapp;
@@ -368,6 +363,9 @@ export const sendPreorderShippedNotifications = async ({ preorder }) => {
       text: notifications.email.text,
       html: notifications.email.html,
     });
+    if (!isPickupPreorder(preorder) && !preorder.shipment?.trackingLink) {
+      preorder.set?.("shipment.estimatedArrivalAt", getEstimatedArrivalAt(sentAt));
+    }
     await saveNotificationTimestamp(preorder, "notifications.shippedEmailSentAt");
     emailDelivery = { status: "sent" };
   }

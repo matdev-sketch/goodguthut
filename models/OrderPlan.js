@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import toJSON from "./plugins/toJSON";
+import { MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 
 const orderPlanItemSchema = mongoose.Schema(
   {
@@ -17,7 +18,7 @@ const orderPlanItemSchema = mongoose.Schema(
     quantity: {
       type: Number,
       min: 1,
-      max: 10,
+      max: MAX_SKU_ORDER_QUANTITY,
       required: true,
     },
     unitPrice: {
@@ -287,6 +288,11 @@ const orderPlanShipmentSchema = mongoose.Schema(
       type: Date,
       default: null,
     },
+    oldestProductionDate: {
+      type: String,
+      default: "",
+      match: /^(?:\d{4}-\d{2}-\d{2})?$/,
+    },
   },
   { _id: false }
 );
@@ -330,6 +336,10 @@ const orderPlanInventoryItemSchema = mongoose.Schema(
       type: Number,
       min: 0,
       default: 0,
+    },
+    inventoryOnly: {
+      type: Boolean,
+      default: false,
     },
     committedQuantity: {
       type: Number,

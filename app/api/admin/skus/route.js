@@ -4,7 +4,7 @@ import { authOptions } from "@/libs/next-auth";
 import { isAdminEmail } from "@/libs/admin";
 import connectMongo from "@/libs/mongoose";
 import Sku from "@/models/Sku";
-import { listSkuCatalog, normalizeSkuPublicMetadata } from "@/libs/sku-catalog";
+import { listSkuCatalog, normalizeSkuMaximumOrderQuantity, normalizeSkuPublicMetadata } from "@/libs/sku-catalog";
 import { syncCollatoKnowledgeDocument } from "@/libs/collato-knowledge";
 import { cleanupExpiredInventoryHolds } from "@/libs/inventory";
 
@@ -37,6 +37,7 @@ const normalizeSkuPayload = (body = {}) => ({
   name: (body.name || "").trim(),
   notes: (body.notes || "").trim(),
   ...normalizeSkuPublicMetadata(body),
+  ...(body.maximumOrderQuantity !== undefined && { maximumOrderQuantity: normalizeSkuMaximumOrderQuantity(body.maximumOrderQuantity) }),
   unitPrice: Math.max(0, Number(body.unitPrice || 0)),
   hsnCode: String(body.hsnCode || "").trim(),
   gstRate: normalizeGstRate(body.gstRate),
@@ -93,6 +94,7 @@ export async function POST(req) {
     });
     return NextResponse.json({ sku }, { status: 201 });
   } catch (e) {
+    if (e instanceof RangeError) return NextResponse.json({ error: e.message }, { status: 400 });
     console.error(e);
     return NextResponse.json({ error: e.message }, { status: 500 });
   }

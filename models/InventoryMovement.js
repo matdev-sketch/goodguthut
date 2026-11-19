@@ -38,6 +38,8 @@ const inventoryMovementSchema = mongoose.Schema(
         "opening_balance",
         "manual_adjustment",
         "batch_added",
+        "batch_date_verified",
+        "batch_replaced",
         "batch_adjusted",
         "reservation_created",
         "reservation_adjusted",

@@ -7,6 +7,7 @@ const importSource = (path) => import(`data:text/javascript;base64,${Buffer.from
 const pricing = await importSource("../libs/prepaid-subscriptions.js");
 const subscriptions = await importSource("../libs/subscriptions.js");
 const delivery = await importSource("../libs/order-delivery.js");
+const quantities = await importSource("../libs/order-quantity.js");
 const catalog = [80, 100, 120].map((unitPrice, index) => ({ sku: `KANJI-${index}`, name: `Kanji ${index}`, category: "kanji", status: "active", unitPrice }));
 const mixed = catalog.map((item) => ({ ...item, quantity: 2 }));
 
@@ -35,10 +36,10 @@ test("mixed box uses two each of active kanjis and single boxes use six", () => 
 });
 
 test("server rejects duplicate, fractional, unavailable, and incorrect boxes", () => {
-  pricing.assertSubscriptionBox(mixed, catalog, 4);
+  pricing.assertSubscriptionBox(mixed, catalog, 6);
   pricing.assertSubscriptionBox([{ ...catalog[0], quantity: 6 }], catalog, 2);
-  for (const items of [mixed.slice(0, 2), [{ ...catalog[0], quantity: 3 }, { ...catalog[0], quantity: 3 }], [{ ...catalog[0], quantity: 2.5 }, { ...catalog[1], quantity: 3.5 }], [{ sku: "SPARKLE", quantity: 6 }], [{ ...catalog[0], quantity: 7 }], [{ ...catalog[0], quantity: 0 }, { ...catalog[1], quantity: 6 }]]) {
-    assert.throws(() => pricing.assertSubscriptionBox(items, catalog, 2));
+  for (const items of [mixed.slice(0, 2), [{ ...catalog[0], quantity: 3 }, { ...catalog[0], quantity: 3 }], [{ ...catalog[0], quantity: 2.5 }, { ...catalog[1], quantity: 3.5 }], [{ sku: "SPARKLE", quantity: 6 }], [{ ...catalog[0], quantity: 0 }, { ...catalog[1], quantity: 6 }]]) {
+    assert.throws(() => pricing.assertSubscriptionBox(items, catalog, 6));
   }
 });
 
@@ -50,7 +51,7 @@ test("every prepaid duration accepts the customer's own six-bottle mix", () => {
   }
 });
 
-test("ready-to-go sets offered for prepaid plans must match a valid six-bottle kanji box", () => {
+test("ready-to-go bags follow the configured weekly quantity minimum", () => {
   const combos = [
     { id: "mixed", status: "active", items: mixed },
     { id: "single", status: "active", items: [{ sku: catalog[0].sku, quantity: 6 }] },
@@ -59,8 +60,8 @@ test("ready-to-go sets offered for prepaid plans must match a valid six-bottle k
     { id: "non-kanji", status: "active", items: [{ sku: "SPARKLE", quantity: 6 }] },
     { id: "archived", status: "archived", items: mixed },
   ];
-  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 4).map((combo) => combo.id), ["mixed", "single", "custom-mix"]);
-  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 1).map((combo) => combo.id), ["mixed", "single", "custom-mix"]);
+  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 6).map((combo) => combo.id), ["mixed", "single", "custom-mix"]);
+  assert.deepEqual(pricing.getEligiblePrepaidSubscriptionCombos(combos, catalog, 3).map((combo) => combo.id), ["mixed", "single", "custom-mix", "short"]);
 });
 
 test("weekly delivery count matches plans and legacy durations remain readable", () => {
@@ -93,13 +94,12 @@ const loadWithDependencies = (path, dependencies, exports) => {
 test("request uses trusted SKU prices, preserves weekly items, and charges entire plan", async () => {
   const body = { name: "Test Customer", email: "test@example.com", phone: "9999999999", address: "Test address", cadence: "weekly", durationWeeks: 4, discountCode: "TRAYA", startDate: "2026-10-09", items: mixed.map((item) => ({ ...item, unitPrice: 1 })) };
   const deps = {
-    ...pricing, ...subscriptions, ...delivery, connectMongo: async () => {},
+    ...pricing, ...subscriptions, ...delivery, ...quantities, connectMongo: async () => {},
     listSkuCatalog: async () => catalog, listSubscriptionCombos: async () => [], hydrateSubscriptionCombo: (item) => item,
     getSubscriptionSettings: async () => ({ deliveryDaysOfWeek: ["friday"], minimumLeadDays: 0 }), getSettingsCategoryLeadTimes: () => ({}),
     getEffectiveSkuLeadTimeDays: () => 0, getSkuMap: (items) => new Map(items.map((item) => [item.sku, item])),
     PreorderWindow: { findOne: () => ({ sort: async () => null }) }, getActiveWindowFilter: () => ({}),
-    sanitizeDeliveryDaysOfWeek: (value) => value || [], sanitizeMinimumLeadDays: (value) => value || 0, sanitizeRecurringMinTotalQuantity: () => 6,
-    MAX_PER_ORDER_LIMIT: 10, MAX_TOTAL_QTY: 30,
+    sanitizeDeliveryDaysOfWeek: (value) => value || [], sanitizeMinimumLeadDays: (value) => value || 0,
     listAvailableSubscriptionStartDates: () => [], getDefaultSubscriptionStartDate: () => "2026-10-09", isValidSubscriptionStartDate: () => true,
     getNextSubscriptionDeliveryDate: ({ startDate }) => startDate, listPlannedSubscriptionDeliveryDates: ({ totalCount }) => Array.from({ length: totalCount }, (_, i) => `2026-10-${9 + i * 7}`),
     buildSeasonalCutoffMapFromCatalog: () => new Map(), getSeasonalCoverageError: () => "",
@@ -132,9 +132,25 @@ test("request uses trusted SKU prices, preserves weekly items, and charges entir
   await assert.rejects(buildSubscriptionRequest({ ...body, durationWeeks: 3 }, { prepaid: true }));
   await assert.rejects(buildSubscriptionRequest({ ...body, cadence: "monthly" }, { prepaid: true }));
   await assert.rejects(buildSubscriptionRequest({ ...body, email: "" }, { prepaid: true }));
-  assert.equal((await buildSubscriptionRequest({ ...body, email: "" }, { prepaid: true, allowMissingEmail: true })).email, "");
+  await assert.rejects(buildSubscriptionRequest({ ...body, email: "" }, { prepaid: true, allowRequestedDeliveryDate: true }), /email address/);
   const legacy = await buildSubscriptionRequest({ ...body, durationWeeks: 6 });
   assert.equal(legacy.total, 600);
+  const locked = await buildSubscriptionRequest({ ...body, durationWeeks: 6, startDate: "2026-11-20" }, {
+    existingSchedule: { startDate: "2026-10-02", firstDeliveryDate: "2026-10-02", nextDeliveryDate: "2026-11-06", deliveryDaysOfWeek: ["tuesday"], minimumLeadDays: 4 },
+  });
+  assert.equal(locked.startDate, "2026-10-02");
+  assert.equal(locked.nextDeliveryDate, "2026-11-06");
+  assert.deepEqual(locked.deliveryDaysOfWeek, ["tuesday"]);
+
+  const { buildSubscriptionRequest: buildWithThreeBottleMinimum } = loadWithDependencies("../libs/subscription-request.js", {
+    ...deps,
+    getSubscriptionSettings: async () => ({ deliveryDaysOfWeek: ["friday"], minimumLeadDays: 0, recurringMinTotalQuantity: 3 }),
+  }, ["buildSubscriptionRequest"]);
+  const three = await buildWithThreeBottleMinimum({ ...body, items: [{ sku: catalog[0].sku, quantity: 3 }] }, { prepaid: true });
+  assert.equal(three.totalQuantity, 3);
+  assert.equal(three.processingFee, 50);
+  await assert.rejects(buildWithThreeBottleMinimum({ ...body, items: [{ sku: catalog[0].sku, quantity: 2 }] }, { prepaid: true }), /at least 3 bottles/);
+
 
   const configuredSets = [
     { id: "six-kanji", name: "Six Kanji", status: "active", items: [{ sku: catalog[1].sku, quantity: 6, unitPrice: 1 }] },
@@ -155,7 +171,7 @@ test("request uses trusted SKU prices, preserves weekly items, and charges entir
   ]);
   assert.equal(configuredSet.total, 2210);
   await assert.rejects(buildConfiguredSetRequest({ ...configuredSetBody, comboId: "missing" }, { prepaid: true }), /available subscription combos/);
-  await assert.rejects(buildConfiguredSetRequest({ ...configuredSetBody, comboId: "short-set" }, { prepaid: true }), /exactly six bottles/);
+  await assert.rejects(buildConfiguredSetRequest({ ...configuredSetBody, comboId: "short-set" }, { prepaid: true }), /at least 6 bottles/);
 });
 
 test("renewal job claims once, retries failures, and selects paid plans near expiry", async () => {

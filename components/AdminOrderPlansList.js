@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import OrderProductionDateField from "@/components/OrderProductionDateField";
 import { getOrderPlanPaymentBadgeLabel } from "@/libs/admin-orders";
 import { getOrderPlanDisplayStatus } from "@/libs/order-plans";
 import { getRazorpayArtifactRows } from "@/libs/razorpay-dashboard-links";
@@ -149,23 +150,25 @@ export default function AdminOrderPlansList({ initialOrderPlans = [] }) {
     }
   };
 
-  const markShipped = async (id, trackingLink) => {
+  const markShipped = async (id, trackingLink, oldestProductionDate) => {
     await patchOrder(
       id,
       {
         markShipped: true,
         trackingLink,
+        oldestProductionDate,
       },
       "Could not mark order as shipped."
     );
   };
 
-  const markDelivered = async (id, deliveredAt) => {
+  const markDelivered = async (id, deliveredAt, oldestProductionDate) => {
     await patchOrder(
       id,
       {
         markDelivered: true,
         deliveredAt,
+        oldestProductionDate,
       },
       "Could not mark order as delivered."
     );
@@ -404,6 +407,9 @@ export default function AdminOrderPlansList({ initialOrderPlans = [] }) {
 
                 <div className="mt-4 rounded-xl bg-base-200 p-4">
                   <div className="flex flex-wrap items-end gap-3">
+                    {(canMarkShipped || canMarkDelivered) && (
+                      <OrderProductionDateField order={plan} id={`${trackingInputId}-production`} verifiedDate={plan.shipment?.oldestProductionDate} />
+                    )}
                     <label className="form-control min-w-[280px] flex-1">
                       <div className="label py-0">
                         <span className="label-text">Tracking link (optional)</span>
@@ -426,7 +432,7 @@ export default function AdminOrderPlansList({ initialOrderPlans = [] }) {
                       }
                       onClick={() => {
                         const element = document.getElementById(trackingInputId);
-                        markShipped(plan.id, element?.value || "");
+                        markShipped(plan.id, element?.value || "", document.getElementById(`${trackingInputId}-production`)?.value || "");
                       }}
                     >
                       {savingId === plan.id ? "Saving..." : "Mark as shipped"}
@@ -452,7 +458,7 @@ export default function AdminOrderPlansList({ initialOrderPlans = [] }) {
                       }
                       onClick={() => {
                         const element = document.getElementById(deliveredAtInputId);
-                        markDelivered(plan.id, element?.value || "");
+                        markDelivered(plan.id, element?.value || "", document.getElementById(`${trackingInputId}-production`)?.value || "");
                       }}
                     >
                       {savingId === plan.id ? "Saving..." : "Mark as delivered"}

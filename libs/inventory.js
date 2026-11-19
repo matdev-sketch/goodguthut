@@ -3,6 +3,8 @@ import {
   formatInventoryBatchCode,
   parseInventoryBatchCode,
 } from "@/libs/inventory-batch-codes";
+import { addDaysToDateKey, getDateKeyInIndia, parseDateKeyToIstDate } from "@/libs/subscription-schedule";
+import { needsOrderProductionDate } from "@/libs/order-production-date";
 import InventoryBatch from "@/models/InventoryBatch";
 import InventoryMovement from "@/models/InventoryMovement";
 import OrderPlan from "@/models/OrderPlan";
@@ -10,6 +12,17 @@ import Sku from "@/models/Sku";
 
 export const WEBSITE_INVENTORY_HOLD_MS = 30 * 60 * 1000;
 export const LOW_STOCK_MAX = 3;
+export const MAX_INVENTORY_AGE_DAYS = 10;
+
+const productionCutoff = (dateKey) => addDaysToDateKey(dateKey, -MAX_INVENTORY_AGE_DAYS);
+const eligibleProductionDate = (date, today, fulfillmentDate = today) =>
+  Boolean(parseDateKeyToIstDate(date) && date <= today && date >= productionCutoff(fulfillmentDate));
+
+const inventoryDates = (order = {}) => {
+  const today = getDateKeyInIndia();
+  const scheduled = order.nextDeliveryDate || order.firstDeliveryDate || order.startDate || "";
+  return { today, fulfillmentDate: scheduled > today && parseDateKeyToIstDate(scheduled) ? scheduled : today };
+};
 
 const ACTIVE_ALLOCATION_STATUSES = new Set([
   "held",
@@ -41,11 +54,12 @@ const normalizeActor = (actor = {}) => ({
   actorEmail: String(actor.actorEmail || "").trim().toLowerCase(),
 });
 
-export const getSkuInventorySummary = (sku = {}) => {
+export const getSkuInventorySummary = (sku = {}, eligibleOnHand = sku.inventoryEligibleOnHand) => {
   const tracked = sku.inventoryTrackingEnabled === true;
   const onHand = integer(sku.inventoryOnHand);
   const reserved = integer(sku.inventoryReserved);
-  const rawAvailable = onHand - reserved;
+  const eligible = Math.min(onHand, integer(eligibleOnHand));
+  const rawAvailable = eligible - reserved;
   const available = tracked ? Math.max(0, rawAvailable) : null;
   const shortfall = tracked ? Math.max(0, -rawAvailable) : 0;
   const availability = !tracked
@@ -58,12 +72,40 @@ export const getSkuInventorySummary = (sku = {}) => {
 
   return {
     inventoryTrackingEnabled: tracked,
+    inventoryOnly: sku.inventoryOnly === true,
     inventoryOnHand: onHand,
+    inventoryEligibleOnHand: eligible,
     inventoryReserved: reserved,
     inventoryAvailable: available,
     inventoryShortfall: shortfall,
     inventoryAvailability: availability,
   };
+};
+
+// Holds are still counted at SKU level. Subtract all outstanding holds from
+// eligible batches so undated/expired stock can never fund new reservations.
+const getEligibleOnHandBySku = async (skuDocs, { session, today, fulfillmentDate }) => {
+  const ids = skuDocs.filter((sku) => sku.inventoryTrackingEnabled).map((sku) => sku._id);
+  const totals = new Map();
+  if (!ids.length) return totals;
+  const query = InventoryBatch.find({
+    sku: { $in: ids },
+    quantityRemaining: { $gt: 0 },
+    productionDate: { $gte: productionCutoff(fulfillmentDate), $lte: today },
+  });
+  const batches = session ? await query.session(session) : await query;
+  for (const batch of batches) {
+    if (!eligibleProductionDate(batch.productionDate, today, fulfillmentDate)) continue;
+    const id = String(batch.sku);
+    totals.set(id, (totals.get(id) || 0) + integer(batch.quantityRemaining));
+  }
+  return totals;
+};
+
+export const getSkuInventorySummaries = async (skuDocs = []) => {
+  const totals = await getEligibleOnHandBySku(skuDocs, inventoryDates());
+  return new Map(skuDocs.map((sku) => [String(sku._id),
+    getSkuInventorySummary(sku, totals.get(String(sku._id)) ?? 0)]));
 };
 
 export const getOrderInventorySummary = (order = {}) => {
@@ -174,7 +216,7 @@ const getTrackedRequirements = async ({ items, totalCycles = 1, session }) => {
     .sort()
     .map((sku) => {
       const skuDoc = skuMap.get(sku);
-      if (!skuDoc?.inventoryTrackingEnabled) {
+      if (!skuDoc?.inventoryTrackingEnabled && !skuDoc?.inventoryOnly) {
         return null;
       }
 
@@ -225,7 +267,7 @@ const mergeCommittedBatchAllocations = (item, allocations = []) => {
   }
 };
 
-const consumeInventoryBatchesInSession = async ({ skuDoc, quantity, session }) => {
+const consumeInventoryBatchesInSession = async ({ skuDoc, quantity, session, dates = inventoryDates(), stocktake = false }) => {
   let remaining = integer(quantity);
   if (!remaining) {
     return [];
@@ -243,14 +285,17 @@ const consumeInventoryBatchesInSession = async ({ skuDoc, quantity, session }) =
   );
   const legacyUnbatched = Math.max(0, integer(skuDoc.inventoryOnHand) - batchedOnHand);
   const allocations = [];
-  const legacyQuantity = Math.min(remaining, legacyUnbatched);
+  const legacyQuantity = stocktake ? Math.min(remaining, legacyUnbatched) : 0;
 
   if (legacyQuantity > 0) {
     allocations.push({ batch: null, batchCode: "", quantity: legacyQuantity });
     remaining -= legacyQuantity;
   }
 
-  for (const batch of batches) {
+  const ordered = stocktake ? batches : batches
+    .filter((batch) => eligibleProductionDate(batch.productionDate, dates.today, dates.fulfillmentDate))
+    .sort((left, right) => left.productionDate.localeCompare(right.productionDate));
+  for (const batch of ordered) {
     if (!remaining) break;
     const batchQuantity = Math.min(remaining, integer(batch.quantityRemaining));
     if (!batchQuantity) continue;
@@ -289,7 +334,7 @@ const consumeInventoryBatchesInSession = async ({ skuDoc, quantity, session }) =
   return allocations;
 };
 
-const consumeAvailableRequirement = async ({ requirement, session }) => {
+const consumeAvailableRequirement = async ({ requirement, session, dates }) => {
   const updatedSku = await Sku.findOneAndUpdate(
     {
       _id: requirement.skuDoc._id,
@@ -308,8 +353,20 @@ const consumeAvailableRequirement = async ({ requirement, session }) => {
     skuDoc: requirement.skuDoc,
     quantity: requirement.requiredQuantity,
     session,
+    dates,
   });
   return { skuDoc: updatedSku, batchAllocations };
+};
+
+const calculateAllocationRequirements = async ({ requirements, session, dates, currentHolds = new Map() }) => {
+  const totals = await getEligibleOnHandBySku(requirements.map(({ skuDoc }) => skuDoc), { session, ...dates });
+  return requirements.map((item) => {
+    const summary = getSkuInventorySummary(item.skuDoc, totals.get(String(item.skuDoc._id)) ?? 0);
+    const otherHolds = Math.max(0, summary.inventoryReserved - integer(currentHolds.get(item.sku)));
+    const available = Math.max(0, summary.inventoryEligibleOnHand - otherHolds);
+    if (item.skuDoc.inventoryOnly && available < item.requiredQuantity) throwInsufficientInventory([item]);
+    return { ...item, requiredQuantity: Math.min(item.requiredQuantity, available) };
+  }).filter((item) => item.requiredQuantity > 0);
 };
 
 const throwInsufficientInventory = (requirements = []) => {
@@ -335,23 +392,21 @@ export const createOrderPlanWithInventory = async ({
     // Every subscription delivery is freshly produced, including a one-week trial.
     // One-time orders use whatever is available and put the remainder in production.
     const isFreshBatch = orderPayload.mode === "recurring";
-    const trackedRequirements = isFreshBatch ? [] : await getTrackedRequirements({
+    const trackedRequirements = await getTrackedRequirements({
       items: orderPayload.items,
       totalCycles: 1,
       session,
     });
-    const requirements = trackedRequirements.map((requirement) => ({
-      ...requirement,
-      requiredQuantity: Math.min(
-        requirement.requiredQuantity,
-        integer(getSkuInventorySummary(requirement.skuDoc).inventoryAvailable)
-      ),
-    })).filter((requirement) => requirement.requiredQuantity > 0);
+    const dates = inventoryDates(orderPayload);
+    if (isFreshBatch && trackedRequirements.some(({ skuDoc }) => skuDoc.inventoryOnly)) {
+      throw new InventoryError("Inventory-only products are available for one-time orders only.", "INSUFFICIENT_INVENTORY");
+    }
+    const requirements = isFreshBatch ? [] : await calculateAllocationRequirements({ requirements: trackedRequirements, session, dates });
     const allocationItems = [];
 
     for (const requirement of requirements) {
       const consumption = commitImmediately
-        ? await consumeAvailableRequirement({ requirement, session })
+        ? await consumeAvailableRequirement({ requirement, session, dates })
         : null;
       const updatedSku = commitImmediately
         ? consumption?.skuDoc
@@ -359,6 +414,7 @@ export const createOrderPlanWithInventory = async ({
       const batchAllocations = consumption?.batchAllocations || [];
 
       if (!updatedSku) {
+        if (requirement.skuDoc.inventoryOnly) throwInsufficientInventory([requirement]);
         // Any stock that could not be assigned remains fresh production demand.
         continue;
       }
@@ -367,6 +423,7 @@ export const createOrderPlanWithInventory = async ({
         sku: requirement.sku,
         quantityPerCycle: requirement.requiredQuantity,
         reservedQuantity: commitImmediately ? 0 : requirement.requiredQuantity,
+        inventoryOnly: requirement.skuDoc.inventoryOnly === true,
         committedQuantity: commitImmediately ? requirement.requiredQuantity : 0,
         committedBatches: commitImmediately ? batchAllocations : [],
       });
@@ -535,20 +592,18 @@ const buildShortfalls = async ({ orderPlan, quantities, session }) => {
   const skuCodes = [...quantities.keys()];
   const skus = await Sku.find({ sku: { $in: skuCodes } }).session(session);
   const skuMap = new Map(skus.map((sku) => [sku.sku, sku]));
+  const totals = await getEligibleOnHandBySku(skus, { session, ...inventoryDates(orderPlan) });
 
   return skuCodes
     .map((sku) => {
       const requiredQuantity = integer(quantities.get(sku));
       const skuDoc = skuMap.get(sku);
-      if (!skuDoc?.inventoryTrackingEnabled) {
-        return null;
-      }
-      const summary = getSkuInventorySummary(skuDoc);
+      const summary = getSkuInventorySummary(skuDoc, totals.get(String(skuDoc?._id)) ?? 0);
       const allocationItem = (orderPlan.inventory?.items || []).find(
         (item) => item.sku === sku
       );
       const heldForOrder = integer(allocationItem?.reservedQuantity);
-      const usable = heldForOrder + integer(summary.inventoryAvailable);
+      const usable = Math.max(0, summary.inventoryEligibleOnHand - Math.max(0, summary.inventoryReserved - heldForOrder));
 
       return usable < requiredQuantity
         ? {
@@ -636,6 +691,7 @@ const recordShortfallAfterRollback = async ({
   });
 
 const commitInventoryFirstInSession = async ({ orderPlan, session, actor, note }) => {
+  const dates = inventoryDates(orderPlan);
   for (const item of orderPlan.inventory.items || []) {
     const remaining = Math.max(0, integer(item.quantityPerCycle) - integer(item.committedQuantity));
     const heldQuantity = integer(item.reservedQuantity);
@@ -643,6 +699,10 @@ const commitInventoryFirstInSession = async ({ orderPlan, session, actor, note }
 
     const skuDoc = await Sku.findOne({ sku: item.sku }).session(session);
     if (!skuDoc || !skuDoc.inventoryTrackingEnabled) {
+      if (item.inventoryOnly && remaining) {
+        throw new InventoryError("Inventory-only stock cannot be assigned.", "INVENTORY_COMMIT_SHORTFALL",
+          [{ sku: item.sku, requiredQuantity: remaining }]);
+      }
       if (heldQuantity) {
         throw new InventoryError(`Inventory reservation for ${item.sku} is inconsistent.`, "INVENTORY_STATE_CONFLICT");
       }
@@ -653,7 +713,13 @@ const commitInventoryFirstInSession = async ({ orderPlan, session, actor, note }
     // A paid order may arrive after its hold expired, or after a stocktake.
     // Consume only usable stock; all unassigned bottles become production demand.
     const otherReservations = Math.max(0, integer(skuDoc.inventoryReserved) - heldQuantity);
-    const usable = Math.max(0, integer(skuDoc.inventoryOnHand) - otherReservations);
+    const totals = await getEligibleOnHandBySku([skuDoc], { session, ...dates });
+    const eligible = getSkuInventorySummary(skuDoc, totals.get(String(skuDoc._id)) ?? 0).inventoryEligibleOnHand;
+    const usable = Math.max(0, eligible - otherReservations);
+    if (item.inventoryOnly && usable < remaining) {
+      throw new InventoryError("Inventory-only stock cannot be assigned.", "INVENTORY_COMMIT_SHORTFALL",
+        [{ sku: item.sku, requiredQuantity: remaining }]);
+    }
     const quantity = Math.min(remaining, usable);
     const directQuantity = Math.max(0, quantity - heldQuantity);
     if (!quantity && !heldQuantity) {
@@ -676,7 +742,7 @@ const commitInventoryFirstInSession = async ({ orderPlan, session, actor, note }
       throw new InventoryError("Inventory changed while confirming this order. Please retry.", "INVENTORY_STATE_CONFLICT");
     }
 
-    const batchAllocations = await consumeInventoryBatchesInSession({ skuDoc, quantity, session });
+    const batchAllocations = await consumeInventoryBatchesInSession({ skuDoc, quantity, session, dates });
     item.committedQuantity = integer(item.committedQuantity) + quantity;
     item.quantityPerCycle = item.committedQuantity;
     item.reservedQuantity = 0;
@@ -774,6 +840,7 @@ const commitOneTimeInSession = async ({ orderPlan, session, actor = {}, note = "
       skuDoc,
       quantity: requiredQuantity,
       session,
+      dates: inventoryDates(orderPlan),
     });
     item.committedQuantity += requiredQuantity;
     item.reservedQuantity = Math.max(0, integer(item.reservedQuantity) - heldQuantity);
@@ -950,15 +1017,9 @@ export const replaceManualOrderItems = async ({
         integer(item.reservedQuantity),
       ])
     );
-    const nextRequirements = trackedRequirements.map((item) => ({
-      ...item,
-      requiredQuantity: Math.min(
-        item.requiredQuantity,
-        Math.max(0, integer(item.skuDoc.inventoryOnHand) - Math.max(
-          0, integer(item.skuDoc.inventoryReserved) - integer(currentMap.get(item.sku))
-        ))
-      ),
-    })).filter((item) => item.requiredQuantity > 0);
+    const nextRequirements = await calculateAllocationRequirements({
+      requirements: trackedRequirements, session, dates: inventoryDates(orderPlan), currentHolds: currentMap,
+    });
     const nextMap = new Map(nextRequirements.map((item) => [item.sku, item]));
     const skuCodes = [...new Set([...nextMap.keys(), ...currentMap.keys()])].sort();
 
@@ -1025,6 +1086,7 @@ export const replaceManualOrderItems = async ({
           items: nextRequirements.map((item) => ({
             sku: item.sku,
             quantityPerCycle: item.requiredQuantity,
+            inventoryOnly: item.skuDoc.inventoryOnly === true,
             reservedQuantity: item.requiredQuantity,
             committedQuantity: 0,
           })),
@@ -1051,6 +1113,7 @@ export const updateSkuInventory = async ({
   action,
   onHand,
   batchCode,
+  productionDate,
   quantity,
   note = "",
   actor = {},
@@ -1069,6 +1132,7 @@ export const updateSkuInventory = async ({
         );
       }
       sku.inventoryTrackingEnabled = false;
+      sku.inventoryOnly = false;
       await sku.save({ session });
       await writeMovement({
         session,
@@ -1081,7 +1145,16 @@ export const updateSkuInventory = async ({
       return sku;
     }
 
-    if (action === "add_batch") {
+    if (["enable_inventory_only", "disable_inventory_only"].includes(action)) {
+      if (!sku.inventoryTrackingEnabled) {
+        throw new InventoryError("Enable inventory tracking before limiting orders to stock.", "INVENTORY_NOT_ENABLED");
+      }
+      sku.inventoryOnly = action === "enable_inventory_only";
+      await sku.save({ session });
+      return sku;
+    }
+
+    if (["add_batch", "date_batch", "batch_existing_stock"].includes(action)) {
       if (!sku.inventoryTrackingEnabled) {
         throw new InventoryError(
           "Enable inventory tracking before adding a batch.",
@@ -1096,6 +1169,26 @@ export const updateSkuInventory = async ({
           "INVALID_BATCH_CODE"
         );
       }
+      const verifiedDate = String(productionDate || "").trim();
+      if (!parseDateKeyToIstDate(verifiedDate) || verifiedDate > getDateKeyInIndia()) {
+        throw new InventoryError("Enter a valid production date on or before today.", "INVALID_PRODUCTION_DATE");
+      }
+
+      if (action === "date_batch") {
+        const batch = await InventoryBatch.findOneAndUpdate(
+          { sku: sku._id, batchCode: parsedBatch.canonical, productionDate: { $in: [null, ""] } },
+          { $set: { productionDate: verifiedDate } },
+          { new: true, runValidators: true, session }
+        );
+        if (!batch) throw new InventoryError("This batch no longer needs a production date.", "BATCH_NOT_UNDATED");
+        await writeMovement({
+          session, sku: sku.sku, type: "batch_date_verified", skuAfter: sku, actor,
+          note: `Verified production date ${verifiedDate} for ${formatInventoryBatchCode(batch.batchCode)}`,
+          batchAllocations: [{ batch: batch._id, batchCode: batch.batchCode, quantity: 0 }],
+        });
+        return sku;
+      }
+
       const batchQuantity = Number(quantity);
       if (!Number.isInteger(batchQuantity) || batchQuantity < 1) {
         throw new InventoryError(
@@ -1122,6 +1215,13 @@ export const updateSkuInventory = async ({
         );
       }
 
+      const isExistingStock = action === "batch_existing_stock";
+      if (isExistingStock) {
+        const { legacyUnbatchedOnHand } = await getSkuInventoryBatchSummary({ sku, session });
+        if (batchQuantity > legacyUnbatchedOnHand) {
+          throw new InventoryError("Batch quantity exceeds existing unbatched stock.", "BATCH_QUANTITY_EXCEEDS_UNBATCHED");
+        }
+      }
       let batch;
       try {
         [batch] = await InventoryBatch.create(
@@ -1134,6 +1234,7 @@ export const updateSkuInventory = async ({
               year: parsedBatch.year,
               month: parsedBatch.month,
               sequence: parsedBatch.sequence,
+              productionDate: verifiedDate,
               quantityReceived: batchQuantity,
               quantityRemaining: batchQuantity,
               status: "active",
@@ -1153,16 +1254,18 @@ export const updateSkuInventory = async ({
         throw error;
       }
       sku.inventoryBatchPrefix = sku.inventoryBatchPrefix || parsedBatch.prefix;
-      sku.inventoryOnHand = integer(sku.inventoryOnHand) + batchQuantity;
+      sku.inventoryOnHand = integer(sku.inventoryOnHand) + (isExistingStock ? 0 : batchQuantity);
+      // Updating the SKU document also serializes concurrent stock conversions.
+      sku.markModified("inventoryOnHand");
       await sku.save({ session });
       await writeMovement({
         session,
         sku: sku.sku,
         type: "batch_added",
-        onHandDelta: batchQuantity,
+        onHandDelta: isExistingStock ? 0 : batchQuantity,
         skuAfter: sku,
         actor,
-        note: note || `Added batch ${formatInventoryBatchCode(batch.batchCode)}`,
+        note: note || `${isExistingStock ? "Recorded existing stock as batch" : "Added batch"} ${formatInventoryBatchCode(batch.batchCode)}`,
         batchAllocations: [
           { batch: batch._id, batchCode: batch.batchCode, quantity: batchQuantity },
         ],
@@ -1205,7 +1308,7 @@ export const updateSkuInventory = async ({
     }
     const reduction = previousOnHand - nextOnHand;
     const batchAllocations = reduction
-      ? await consumeInventoryBatchesInSession({ skuDoc: sku, quantity: reduction, session })
+      ? await consumeInventoryBatchesInSession({ skuDoc: sku, quantity: reduction, session, stocktake: true })
       : [];
     sku.inventoryOnHand = nextOnHand;
     await sku.save({ session });
@@ -1229,17 +1332,20 @@ export const listSkuInventoryBatches = async ({ skuId, limit = 100 }) => {
     .sort({ year: -1, month: -1, sequence: -1, createdAt: -1 })
     .limit(Math.min(250, Math.max(1, integer(limit, 1))));
 
+  const today = getDateKeyInIndia();
   return batches.map((batch) => ({
     ...(batch.toJSON?.() || batch.toObject?.() || batch),
     displayBatchCode: formatInventoryBatchCode(batch.batchCode),
+    ageEligible: eligibleProductionDate(batch.productionDate, today),
   }));
 };
 
-export const getSkuInventoryBatchSummary = async ({ sku }) => {
-  const [totals] = await InventoryBatch.aggregate([
+export const getSkuInventoryBatchSummary = async ({ sku, session }) => {
+  const query = InventoryBatch.aggregate([
     { $match: { sku: sku._id } },
     { $group: { _id: null, batchedOnHand: { $sum: "$quantityRemaining" } } },
   ]);
+  const [totals] = session ? await query.session(session) : await query;
   const batchedOnHand = integer(totals?.batchedOnHand);
   return {
     batchedOnHand,
@@ -1283,7 +1389,90 @@ export const cleanupExpiredInventoryHolds = async ({ limit = 100 } = {}) => {
 };
 
 export const canFulfillOrderInventory = (orderPlan = {}) =>
-  !["held", "shortfall"].includes(orderPlan.inventory?.status || "not_tracked");
+  !["held", "shortfall"].includes(orderPlan.inventory?.status || "not_tracked") &&
+  !(orderPlan.inventory?.items || []).some((item) =>
+    item.reservedQuantity > 0 || (item.inventoryOnly && item.committedQuantity < item.quantityPerCycle)
+  );
+
+const getUnavailableCommittedStock = async (orderPlan, dates, session) => {
+  const items = orderPlan.inventory?.items || [];
+  const commits = items.flatMap((item) => item.committedBatches || []).filter((commit) => commit.quantity > 0);
+  if (!items.some((item) => item.committedQuantity > 0) && !commits.length) return [];
+  const batchIds = commits.map(({ batch }) => batch).filter(Boolean);
+  const query = batchIds.length ? InventoryBatch.find({ _id: { $in: batchIds } }) : null;
+  const batches = query ? (session ? await query.session(session) : await query) : [];
+  const byId = new Map(batches.map((batch) => [String(batch._id), batch]));
+  return items.flatMap((item) => {
+    const allocations = (item.committedBatches || []).filter(({ quantity }) => quantity > 0);
+    const valid = allocations.filter((allocation) => {
+      const batch = byId.get(String(allocation.batch));
+      return batch?.skuCode === item.sku &&
+        eligibleProductionDate(batch.productionDate, dates.today, dates.fulfillmentDate);
+    });
+    const total = Math.max(integer(item.committedQuantity),
+      allocations.reduce((sum, allocation) => sum + integer(allocation.quantity), 0));
+    const missingQuantity = total - valid.reduce((sum, allocation) => sum + integer(allocation.quantity), 0);
+    return missingQuantity > 0 ? [{ item, valid, missingQuantity }] : [];
+  });
+};
+
+export const replaceUnavailableCommittedStock = async ({ orderPlanId, actor = {} }) =>
+  runTransaction(async (session) => {
+    const order = await OrderPlan.findById(orderPlanId).session(session);
+    if (!order || order.mode !== "one_time" || order.status !== "confirmed" || order.inventory?.status !== "committed") {
+      throw new InventoryError("Only confirmed one-time orders with committed stock can replace batches.", "INVALID_INVENTORY_ACTION");
+    }
+    const dates = inventoryDates(order);
+    const replacements = await getUnavailableCommittedStock(order, dates, session);
+    for (const { item, valid, missingQuantity } of replacements) {
+      const skuDoc = await Sku.findOne({ sku: item.sku }).session(session);
+      const shortage = { sku: item.sku, requiredQuantity: missingQuantity };
+      if (!skuDoc?.inventoryTrackingEnabled) throwInsufficientInventory([shortage]);
+      const totals = await getEligibleOnHandBySku([skuDoc], { session, ...dates });
+      const summary = getSkuInventorySummary(skuDoc, totals.get(String(skuDoc._id)) ?? 0);
+      if (summary.inventoryAvailable < missingQuantity) throwInsufficientInventory([shortage]);
+      const consumption = await consumeAvailableRequirement({
+        requirement: { ...shortage, skuDoc }, session, dates,
+      });
+      if (!consumption) throwInsufficientInventory([shortage]);
+      const previousCodes = (item.committedBatches || []).map(({ batchCode }) => batchCode || "undated");
+      item.committedBatches = valid;
+      mergeCommittedBatchAllocations(item, consumption.batchAllocations);
+      await writeMovement({
+        session, sku: item.sku, skuAfter: consumption.skuDoc, actor,
+        type: "batch_replaced", onHandDelta: -missingQuantity, orderPlan: order._id,
+        orderNumber: order.orderNumber,
+        note: `Replaced ineligible order stock (previous batches: ${previousCodes.join(", ") || "unbatched"}).`,
+        batchAllocations: consumption.batchAllocations,
+      });
+    }
+    if (replacements.length) await order.save({ session });
+    return order;
+  });
+
+export const assertOrderInventoryCanFulfill = async (orderPlan, dispatchDate = new Date(), oldestProductionDate = "") => {
+  if (!canFulfillOrderInventory(orderPlan)) {
+    throw new InventoryError("Commit or resolve this order’s inventory before fulfillment.", "INVENTORY_NOT_READY");
+  }
+  const dateKey = getDateKeyInIndia(dispatchDate);
+  const needsProductionDate = needsOrderProductionDate(orderPlan);
+  const verified = needsProductionDate ? String(oldestProductionDate || "").trim() : "";
+  if (needsProductionDate && !eligibleProductionDate(verified, dateKey)) {
+    throw new InventoryError(
+      "Enter the oldest actual production date of the items without recorded batches. It must be within 10 days of dispatch.",
+      "ORDER_PRODUCTION_DATE_REQUIRED"
+    );
+  }
+  // Fresh-production subscriptions may retain old shelf allocations for audit.
+  if (orderPlan.mode === "recurring" && orderPlan.inventory?.fulfillmentPolicy === "fresh_batch") return verified;
+  if ((await getUnavailableCommittedStock(orderPlan, { today: dateKey })).length) {
+    throw new InventoryError(
+      "This order has stock more than 10 days old or without a verified production date. Resolve its batches before dispatch.",
+      "INVENTORY_BATCH_TOO_OLD"
+    );
+  }
+  return verified;
+};
 
 // Prepaid subscriptions pay for all delivery cycles in a single transaction.
 export const commitPaidOrderInventory = async ({ orderPlanId, actor = {}, note = "" }) => {

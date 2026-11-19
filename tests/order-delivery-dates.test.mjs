@@ -10,6 +10,9 @@ const load = (path, dependencies, exports) => {
 };
 const { getOrderMinimumLeadDays } = load("../libs/order-delivery.js", {}, ["getOrderMinimumLeadDays"]);
 const schedule = load("../libs/subscription-schedule.js", { sanitizeDeliveryDaysOfWeek: (days) => days }, ["getDefaultSubscriptionStartDate", "isValidSubscriptionStartDate", "listAvailableSubscriptionStartDates", "parseDateKeyToIstDate"]);
+const quantities = load("../libs/order-quantity.js", {}, ["getSkuMaximumOrderQuantity", "getSkuOrderQuantityLimit"]);
+const { sanitizeSubscriptionItems } = load("../libs/subscription-request.js", {}, ["sanitizeSubscriptionItems"]);
+const { calculateSmallCartFee } = load("../libs/cart-fee.js", {}, ["calculateSmallCartFee"]);
 const now = new Date("2026-11-12T04:30:00Z");
 const catalog = [{ sku: "PICKLE", name: "Pickle", status: "active", unitPrice: 200,
   effectiveLeadTimeDays: 7, inventoryTrackingEnabled: true, inventoryAvailable: 10 }];
@@ -27,40 +30,60 @@ test("products requiring more than the booking window have no premature delivery
   assert.equal(schedule.parseDateKeyToIstDate("2026-11-31"), null);
 });
 
-const requestFixture = () => {
+const requestFixture = (skuCatalog = catalog) => {
   const deps = {
     getOrderMinimumLeadDays,
     getDefaultSubscriptionStartDate: (params) => schedule.getDefaultSubscriptionStartDate({ ...params, now }),
     isValidSubscriptionStartDate: (params) => schedule.isValidSubscriptionStartDate({ ...params, now }),
-    getSubscriptionSetupContext: async () => ({ skuCatalog: catalog, comboCatalog: [], pickupAddress: "", deliveryBands: [], deliveryDaysOfWeek: ["friday"], minimumLeadDays: 3, currency: "INR" }),
+    getSubscriptionSetupContext: async () => ({ skuCatalog, comboCatalog: [], pickupAddress: "", deliveryBands: [], deliveryDaysOfWeek: ["friday"], minimumLeadDays: 3, currency: "INR" }),
     getSkuMap: (items) => new Map(items.map((item) => [item.sku, item])),
-    sanitizeSubscriptionItems: (items) => items,
+    sanitizeSubscriptionItems,
     buildSubscriptionRequest: async () => { throw new Error("Unexpected subscription request"); },
     resolveDiscountCode: async ({ subtotal }) => ({ discount: { subtotalAfterDiscount: subtotal } }),
-    calculateSmallCartFee: () => 0,
-    MAX_PER_ORDER_LIMIT: 10, MAX_TOTAL_QTY: 30, ONE_TIME_MIN_TOTAL_QTY: 1,
+    calculateSmallCartFee, ...quantities,
     ...Object.fromEntries(["Address", "Email", "Name", "Phone", "SessionToken"].flatMap((key) => [[`normalize${key}`, (value) => value], [`isValid${key}`, () => true]])),
-    isValidPlaceId: () => true,
+    isValidPlaceId: () => true, isValidEmail: (value) => Boolean(value),
   };
   return load("../libs/order-plan-request.js", deps, ["buildOrderPlanRequest"]);
 };
 const body = { mode: "one_time", name: "Customer", email: "customer@example.com", phone: "9999999999", address: "Customer address", items: [{ sku: "PICKLE", quantity: 2, unitPrice: 1 }] };
 
-test("one-time orders retain the chosen shared delivery date using trusted production lead and prices", async () => {
+test("one-time orders use trusted prices and automatically select the earliest eligible run", async () => {
   const { buildOrderPlanRequest } = requestFixture();
   const result = await buildOrderPlanRequest({ ...body, startDate: "2026-11-27", minimumLeadDays: 0 });
-  assert.equal(result.startDate, "2026-11-27");
-  assert.equal(result.firstDeliveryDate, "2026-11-27");
-  assert.equal(result.nextDeliveryDate, "2026-11-27");
+  assert.equal(result.startDate, "2026-11-20");
+  assert.equal(result.firstDeliveryDate, "2026-11-20");
+  assert.equal(result.nextDeliveryDate, "2026-11-20");
   assert.equal(result.minimumLeadDays, 7);
   assert.equal(result.subtotal, 400);
-  const fallback = await buildOrderPlanRequest(body);
-  assert.equal(fallback.startDate, "2026-11-20");
+  const admin = await buildOrderPlanRequest({ ...body, startDate: "2026-11-27" }, { allowRequestedDeliveryDate: true });
+  assert.equal(admin.startDate, "2026-11-27");
 });
 
-test("one-time requests reject too-early, unconfigured, invalid and distant delivery dates", async () => {
+test("admin-selected delivery dates still reject dates outside allowed delivery runs", async () => {
   const { buildOrderPlanRequest } = requestFixture();
   for (const startDate of ["2026-11-13", "2026-11-21", "2026-11-31", "2026-12-18", "yesterday"]) {
-    await assert.rejects(buildOrderPlanRequest({ ...body, startDate }), /Choose a valid delivery date/);
+    await assert.rejects(buildOrderPlanRequest({ ...body, startDate }, { allowRequestedDeliveryDate: true }), /Choose a valid delivery date/);
   }
+});
+
+
+test("per-SKU totals permit a large bag, enforce individual limits and reject duplicate lines", async () => {
+  const { buildOrderPlanRequest } = requestFixture([
+    { ...catalog[0], maximumOrderQuantity: 16 },
+    { ...catalog[0], sku: "KANJI", maximumOrderQuantity: 20 },
+  ]);
+  const bigBag = await buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 16 }, { sku: "KANJI", quantity: 20 }] });
+  assert.equal(bigBag.totalQuantity, 36);
+  await assert.rejects(buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 17 }] }), /maximum quantity per order is 16/);
+  await assert.rejects(buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 9 }, { sku: "pickle", quantity: 9 }] }), /only once/);
+  await assert.rejects(buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 1.5 }] }), /positive whole quantity/);
+});
+
+test("one-time checkout requires an email, charges the small-order fee below four and honors stock-only availability", async () => {
+  const { buildOrderPlanRequest } = requestFixture([{ ...catalog[0], inventoryOnly: true, inventoryAvailable: 4 }]);
+  await assert.rejects(buildOrderPlanRequest({ ...body, email: "" }, { allowRequestedDeliveryDate: true }), /email address/);
+  assert.ok((await buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 3 }] })).smallCartFee > 0);
+  assert.equal((await buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 4 }] })).smallCartFee, 0);
+  await assert.rejects(buildOrderPlanRequest({ ...body, items: [{ sku: "PICKLE", quantity: 5 }] }), /only 4 available/);
 });

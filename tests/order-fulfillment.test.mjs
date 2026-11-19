@@ -9,17 +9,39 @@ const load = (path, dependencies, names) => {
   return new Function(...Object.keys(dependencies), `${source}\nreturn { ${names.join(", ")} };`)(...Object.values(dependencies));
 };
 const production = load("../libs/order-production.js", {}, ["getMadeToOrderItems", "getMadeToOrderQuantity"]);
+const schedule = load("../libs/subscription-schedule.js", {}, ["getDateKeyInIndia", "addDaysToDateKey", "parseDateKeyToIstDate"]);
+const productionDates = load("../libs/order-production-date.js", {}, ["needsOrderProductionDate"]);
 const copy = value => structuredClone(value);
 
-function fixture(initialStock = []) {
-  const state = { stock: new Map(initialStock.map(item => [item.sku, { _id: item.sku, inventoryTrackingEnabled: true, inventoryReserved: 0, ...item }])), movements: [], orders: new Map(), stockWrites: 0 };
+function fixture(initialStock = [], initialBatches) {
+  const today = "2026-11-18";
+  const batches = initialBatches || initialStock.map((item) => ({
+    _id: item.sku, sku: item.sku, skuCode: item.sku, batchCode: item.sku, quantityRemaining: item.inventoryOnHand, productionDate: today,
+  }));
+  const state = { today, batches, stock: new Map(initialStock.map(item => [item.sku, { _id: item.sku, inventoryTrackingEnabled: true, inventoryReserved: 0, ...item }])), movements: [], orders: new Map(), stockWrites: 0 };
   const session = { withTransaction: async fn => fn(), endSession: async () => {} };
-  const query = value => ({ session: async () => value, then: resolve => resolve(value) });
+  const query = value => ({ session: async () => value, then: resolve => resolve(value), sort: () => query(value) });
   let nextId = 0;
   const deps = {
     mongoose: { startSession: async () => session, Types: { ObjectId: class { constructor() { this.value = `order-${++nextId}`; } } } },
+    ...schedule,
+    ...productionDates,
+    getDateKeyInIndia: (value) => value ? schedule.getDateKeyInIndia(value) : state.today,
     formatInventoryBatchCode: value => value, parseInventoryBatchCode: value => value,
-    InventoryBatch: { find: () => ({ sort: () => ({ session: async () => [] }) }) },
+    InventoryBatch: {
+      find: (filter) => query(copy(state.batches.filter((batch) =>
+        (!filter._id || filter._id.$in.includes(batch._id)) &&
+        (!filter.sku || (filter.sku.$in || [filter.sku]).includes(batch.sku)) &&
+        (!filter.quantityRemaining || batch.quantityRemaining > 0) &&
+        (!filter.productionDate || (batch.productionDate >= filter.productionDate.$gte && batch.productionDate <= filter.productionDate.$lte))
+      ))),
+      findOneAndUpdate: async (filter, update) => {
+        const batch = state.batches.find((item) => item._id === filter._id);
+        if (!batch || batch.quantityRemaining < filter.quantityRemaining.$gte) return null;
+        batch.quantityRemaining += update.$inc.quantityRemaining;
+        return copy(batch);
+      },
+    },
     InventoryMovement: { create: async values => { state.movements.push(...copy(values)); } },
     Sku: {
       find: filter => query([...state.stock.values()].filter(item => filter.sku.$in.includes(item.sku)).map(copy)),
@@ -46,11 +68,70 @@ function fixture(initialStock = []) {
       findById: id => query(state.orders.get(typeof id === "string" ? id : id.value)),
     },
   };
-  return { state, ...load("../libs/inventory.js", deps, ["createOrderPlanWithInventory", "commitOneTimeOrderInventory", "releaseOrderInventory", "syncRecurringOrderInventory", "replaceManualOrderItems"]) };
+  return { state, ...load("../libs/inventory.js", deps, ["createOrderPlanWithInventory", "commitOneTimeOrderInventory", "releaseOrderInventory", "syncRecurringOrderInventory", "replaceManualOrderItems", "getSkuInventorySummaries", "assertOrderInventoryCanFulfill", "replaceUnavailableCommittedStock"]) };
 }
 
 const item = (sku, quantity) => ({ sku, quantity, productName: sku, unitPrice: 100, lineTotal: quantity * 100 });
 const orderPayload = (mode, items) => ({ mode, items, orderNumber: "GGH-TEST", source: "landing", status: "new" });
+
+test("inventory-only orders exclude undated, future and older stock while accepting day ten", async () => {
+  const f = fixture([{ sku: "KANJI", inventoryOnHand: 12, inventoryOnly: true }], [
+    { _id: "verified", sku: "KANJI", skuCode: "KANJI", batchCode: "VERIFIED", productionDate: "2026-11-08", quantityRemaining: 3 },
+    { _id: "expired", sku: "KANJI", skuCode: "KANJI", batchCode: "EXPIRED", productionDate: "2026-11-07", quantityRemaining: 4 },
+    { _id: "undated", sku: "KANJI", skuCode: "KANJI", batchCode: "UNDATED", quantityRemaining: 2 },
+    { _id: "future", sku: "KANJI", skuCode: "KANJI", batchCode: "FUTURE", productionDate: "2026-11-19", quantityRemaining: 2 },
+  ]);
+  const summary = (await f.getSkuInventorySummaries([...f.state.stock.values()])).get("KANJI");
+  assert.equal(summary.inventoryOnHand, 12);
+  assert.equal(summary.inventoryAvailable, 3);
+  await assert.rejects(f.createOrderPlanWithInventory({ orderPayload: orderPayload("one_time", [item("KANJI", 4)]) }), { code: "INSUFFICIENT_INVENTORY" });
+  await assert.rejects(f.createOrderPlanWithInventory({ orderPayload: orderPayload("recurring", [item("KANJI", 1)]) }), { code: "INSUFFICIENT_INVENTORY" });
+  await assert.rejects(f.createOrderPlanWithInventory({ orderPayload: { ...orderPayload("one_time", [item("KANJI", 1)]), nextDeliveryDate: "2026-11-19" } }), { code: "INSUFFICIENT_INVENTORY" });
+  const order = await f.createOrderPlanWithInventory({ orderPayload: orderPayload("one_time", [item("KANJI", 3)]), commitImmediately: true });
+  assert.equal(order.inventory.items[0].committedBatches[0].batch, "verified");
+  await f.assertOrderInventoryCanFulfill(order, new Date("2026-11-18T18:29:00Z"));
+  await assert.rejects(f.assertOrderInventoryCanFulfill(order, new Date("2026-11-18T18:30:00Z")), { code: "INVENTORY_BATCH_TOO_OLD" });
+});
+
+test("a hold that ages out for inventory-only orders remains blocked at payment", async () => {
+  const f = fixture([{ sku: "KANJI", inventoryOnHand: 4, inventoryOnly: true }], [
+    { _id: "late", sku: "KANJI", skuCode: "KANJI", batchCode: "LATE", productionDate: "2026-11-08", quantityRemaining: 4 },
+  ]);
+  const order = await f.createOrderPlanWithInventory({ orderPayload: orderPayload("one_time", [item("KANJI", 4)]) });
+  await f.releaseOrderInventory({ orderPlanId: order._id, expired: true });
+  f.state.today = "2026-11-19";
+  await f.commitOneTimeOrderInventory({ orderPlanId: order._id });
+  assert.equal(order.inventory.status, "shortfall");
+  assert.equal(f.state.stock.get("KANJI").inventoryOnHand, 4);
+  assert.equal(production.getMadeToOrderQuantity(order), 0);
+  await assert.rejects(f.assertOrderInventoryCanFulfill(order, new Date("2026-11-19T10:00:00+05:30")), { code: "INVENTORY_NOT_READY" });
+});
+
+test("replacing ineligible commitments consumes fresh stock once and preserves order quantity", async () => {
+  const f = fixture([{ sku: "KANJI", inventoryOnHand: 8 }], [
+    { _id: "old", sku: "KANJI", skuCode: "KANJI", batchCode: "OLD", productionDate: "2026-11-08", quantityRemaining: 4 },
+    { _id: "new", sku: "KANJI", skuCode: "KANJI", batchCode: "NEW", productionDate: "2026-11-18", quantityRemaining: 4 },
+  ]);
+  const order = await f.createOrderPlanWithInventory({ orderPayload: { ...orderPayload("one_time", [item("KANJI", 3)]), status: "confirmed" }, commitImmediately: true });
+  assert.equal(order.inventory.items[0].committedBatches[0].batch, "old");
+  f.state.today = "2026-11-19";
+  await f.replaceUnavailableCommittedStock({ orderPlanId: order._id });
+  await f.replaceUnavailableCommittedStock({ orderPlanId: order._id });
+  await f.assertOrderInventoryCanFulfill(order, new Date("2026-11-19T10:00:00+05:30"));
+  assert.equal(order.inventory.items[0].committedBatches[0].batch, "new");
+  assert.equal(order.inventory.items[0].committedQuantity, 3);
+  assert.equal(f.state.stock.get("KANJI").inventoryOnHand, 2);
+  assert.equal(f.state.movements.filter(({ type }) => type === "batch_replaced").length, 1);
+});
+
+test("unallocated production needs verification at dispatch", async () => {
+  const f = fixture();
+  const order = await f.createOrderPlanWithInventory({ orderPayload: orderPayload("one_time", [item("KANJI", 3)]) });
+  const dispatchedAt = new Date("2026-11-18T18:29:00Z");
+  await assert.rejects(f.assertOrderInventoryCanFulfill(order, dispatchedAt), { code: "ORDER_PRODUCTION_DATE_REQUIRED" });
+  await assert.rejects(f.assertOrderInventoryCanFulfill(order, dispatchedAt, "2026-11-07"), { code: "ORDER_PRODUCTION_DATE_REQUIRED" });
+  assert.equal(await f.assertOrderInventoryCanFulfill(order, dispatchedAt, "2026-11-08"), "2026-11-08");
+});
 
 for (const weeks of [1, 4]) {
   test(`${weeks}-week subscription never reserves or consumes existing inventory`, async () => {

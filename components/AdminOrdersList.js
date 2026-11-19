@@ -7,6 +7,7 @@ import {
 } from "@/libs/admin-orders";
 import SubscriptionForm from "@/components/SubscriptionForm";
 import AdminOrderQrPayment from "@/components/AdminOrderQrPayment";
+import OrderProductionDateField from "@/components/OrderProductionDateField";
 import { isRecurringOrderPlanPaymentConfirmed } from "@/libs/order-plans";
 import { getRazorpayArtifactRows } from "@/libs/razorpay-dashboard-links";
 import { formatSubscriptionCadence, formatSubscriptionDuration } from "@/libs/subscriptions";
@@ -16,6 +17,8 @@ import {
   hasMadeToOrderDemand,
 } from "@/libs/order-production";
 import { formatInventoryBatchCode } from "@/libs/inventory-batch-codes";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
+import { formatShipmentArrival } from "@/libs/shipment-eta";
 
 const formatCurrency = (currency, amount) => {
   return new Intl.NumberFormat("en-IN", {
@@ -104,6 +107,27 @@ const buildWhatsAppUrl = (phone, message) => {
   }
 
   return `https://web.whatsapp.com/send?phone=${normalizedPhone}&text=${encodeURIComponent(message)}`;
+};
+
+const buildFeedbackWhatsAppMessage = () => {
+  let reviewUrl = "";
+  try {
+    const url = new URL(process.env.NEXT_PUBLIC_GOOGLE_REVIEW_URL || "");
+    const isGoogleReview = (
+      (url.hostname === "g.page" && url.pathname.endsWith("/review")) ||
+      (url.hostname === "search.google.com" && url.pathname === "/local/writereview") ||
+      (["maps.google.com", "maps.app.goo.gl"].includes(url.hostname)) ||
+      (url.hostname === "www.google.com" && url.pathname.startsWith("/maps"))
+    );
+    if (url.protocol === "https:" && isGoogleReview) reviewUrl = url.href;
+  } catch {
+    // Feedback can still be requested through WhatsApp without a review URL.
+  }
+  return [
+    "Hi! We hope you’re enjoying your Good Gut goodies. We’d love to hear what you think. Reply here to share your feedback.",
+    reviewUrl ? `If you’d like to leave a Google review, here’s the link: ${reviewUrl}` : "",
+    "Thank you for choosing Good Gut!",
+  ].filter(Boolean).join("\n\n");
 };
 
 const isMobileDevice = () => {
@@ -283,7 +307,7 @@ const buildFallbackShippedWhatsAppMessage = (order = {}) => {
   const trackingText = order.trackingLink
     ? ` Track your order here: ${order.trackingLink}`
     : order.estimatedArrivalAt
-      ? ` Estimated arrival: around ${formatDateTime(order.estimatedArrivalAt)}.`
+      ? ` Estimated arrival: around ${formatShipmentArrival(order.estimatedArrivalAt)} IST.`
       : "";
 
   return `Your Good Gut Hut order has been shipped. Items: ${orderDetails}.${trackingText}`;
@@ -400,11 +424,13 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
 
   const setInventoryDraftQuantity = (order, sku, quantity) => {
     const key = `${order.sourceType}:${order.id}`;
+    const item = orderEntryConfig?.catalogItems?.find((entry) => entry.sku === sku);
+    const maxQuantity = getSkuMaximumOrderQuantity(item);
     setInventoryDrafts((current) => ({
       ...current,
       [key]: {
         ...(current[key] || getInventoryDraft(order)),
-        [sku]: Math.max(0, Math.min(10, Number(quantity || 0))),
+        [sku]: Math.max(0, Math.min(maxQuantity, Math.floor(Number(quantity) || 0))),
       },
     }));
   };
@@ -443,7 +469,9 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
             ? "Order cancelled and held stock released."
             : action === "edit_hold"
               ? "Order items and inventory hold updated."
-              : data.inventory?.status === "shortfall"
+              : action === "replace_stale_stock"
+                ? "Order batches checked. Any ineligible stock was replaced."
+                : data.inventory?.status === "shortfall"
                 ? "Inventory is still short. Adjust stock and retry."
                 : "Inventory commitment completed."
       );
@@ -502,36 +530,20 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
                 ...(data.orderPlan || {}),
                 sourceType: order.sourceType,
               });
-        let clipboardCopied = Boolean(options.clipboardCopied);
-        let whatsappOpened = Boolean(options.whatsappOpened);
-
-        if (!options.skipWhatsAppOpen) {
-          const whatsappMessage =
-            data.notificationScaffold?.notifications?.whatsapp?.text ||
-            buildFallbackShippedWhatsAppMessage(updatedOrder);
-          const whatsappPhone = updatedOrder.phone || "";
-
-          if (whatsappMessage) {
-            try {
-              clipboardCopied = await copyToClipboard(whatsappMessage);
-            } catch (clipboardError) {
-              console.error("Could not copy shipped WhatsApp message", clipboardError);
-            }
-          }
-
-          whatsappOpened = openWhatsAppThread(whatsappPhone, whatsappMessage);
-        }
+        const whatsappMessage =
+          data.notificationScaffold?.notifications?.whatsapp?.text ||
+          buildFallbackShippedWhatsAppMessage(updatedOrder);
+        const whatsappPhone = updatedOrder.phone || "";
+        const whatsappOpened = openWhatsAppThread(whatsappPhone, whatsappMessage, options.whatsappWindow);
 
         const isPickup = updatedOrder.fulfillmentMethod === "pickup";
         const shipmentSummary = isPickup
           ? "Order marked ready for pickup."
           : payload.trackingLink?.trim()
             ? "Order marked as shipped and tracking link saved."
-            : "Order marked as shipped and ETA set for 1 hour from shipment.";
+            : "Order marked as shipped with a two-hour arrival estimate.";
         const whatsappSummary = whatsappOpened
-          ? clipboardCopied
-            ? " WhatsApp message copied to clipboard and opened."
-            : " WhatsApp opened with the message prefilled."
+          ? " WhatsApp opened with the message prefilled."
           : " No WhatsApp action was opened because this order has no phone number.";
         const emailStatus = data.emailDelivery?.status;
         const emailSummary =
@@ -566,6 +578,7 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
         setMessage(`Order marked as delivered.${emailSummary}`);
       }
     } catch (updateError) {
+      options.whatsappWindow?.close();
       setError(updateError.message || fallbackError);
     } finally {
       setSavingId("");
@@ -611,7 +624,7 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
     }
   };
 
-  const markShipped = async (order, trackingLink, skipEmail = false) => {
+  const markShipped = async (order, trackingLink, skipEmail = false, oldestProductionDate = "") => {
     const shouldMarkShipped = window.confirm(
       skipEmail
         ? "Are you sure you want to mark this order as shipped without sending an email? WhatsApp will still open with the shipping message."
@@ -623,39 +636,19 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
     }
 
     const trackingLinkValue = String(trackingLink || "").trim();
-    const whatsappOrder = {
-      ...order,
-      trackingLink: trackingLinkValue,
-      estimatedArrivalAt: trackingLinkValue
-        ? null
-        : new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    };
-    const whatsappMessage = buildFallbackShippedWhatsAppMessage(whatsappOrder);
-    let clipboardCopied = false;
-
-    if (whatsappMessage) {
-      try {
-        clipboardCopied = await copyToClipboard(whatsappMessage);
-      } catch (clipboardError) {
-        console.error("Could not copy shipped WhatsApp message", clipboardError);
-      }
-    }
-
-    const whatsappOpened = openWhatsAppThread(order.phone, whatsappMessage);
+    const whatsappWindow = normalizeWhatsAppPhone(order.phone) ? window.open("about:blank", "_blank") : null;
+    if (whatsappWindow) whatsappWindow.opener = null;
 
     await patchOrder(
       order,
       {
         markShipped: true,
         trackingLink: trackingLinkValue,
+        oldestProductionDate,
         sendEmail: !skipEmail,
       },
       "Could not mark order as shipped.",
-      {
-        clipboardCopied,
-        skipWhatsAppOpen: true,
-        whatsappOpened,
-      }
+      { whatsappWindow }
     );
   };
 
@@ -808,7 +801,7 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
     }
   };
 
-  const markDelivered = async (order, deliveredAt, skipEmail = false) => {
+  const markDelivered = async (order, deliveredAt, skipEmail = false, oldestProductionDate = "") => {
     const shouldMarkDelivered = window.confirm(
       skipEmail
         ? "Are you sure you want to mark this order as delivered without sending the invoice email?"
@@ -821,8 +814,8 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
 
     const payload =
       order.sourceType === "legacy_preorder"
-        ? { deliveredAt, sendEmail: !skipEmail }
-        : { markDelivered: true, deliveredAt, sendEmail: !skipEmail };
+        ? { deliveredAt, oldestProductionDate, sendEmail: !skipEmail }
+        : { markDelivered: true, deliveredAt, oldestProductionDate, sendEmail: !skipEmail };
 
     await patchOrder(order, payload, "Could not mark order as delivered.");
   };
@@ -1096,7 +1089,7 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
                         {order.trackingLink}
                       </a>
                     ) : order.estimatedArrivalAt ? (
-                      `Estimated arrival around ${formatDateTime(order.estimatedArrivalAt)}`
+                      `Estimated arrival around ${formatShipmentArrival(order.estimatedArrivalAt)} IST`
                     ) : (
                       "-"
                     )}
@@ -1165,6 +1158,20 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
               </div>
             </div>
 
+            {order.mode === "one_time" && order.status === "confirmed" && inventoryStatus === "committed" && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm mt-3"
+                disabled={savingId === `${order.sourceType}:${order.id}`}
+                onClick={() => {
+                  if (window.confirm("Replace any ineligible order stock with available dated stock? Keep replaced items out of customer orders.")) {
+                    runInventoryAction(order, "replace_stale_stock");
+                  }
+                }}
+              >
+                Replace ineligible stock
+              </button>
+            )}
             {Array.isArray(order.inventory?.items) && order.inventory.items.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2 text-xs">
                 {order.inventory.items.map((item) => (
@@ -1205,7 +1212,7 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
                         <input
                           type="number"
                           min="0"
-                          max="10"
+                          max={getSkuMaximumOrderQuantity(item)}
                           step="1"
                           className="input input-bordered input-sm"
                           value={Number(getInventoryDraft(order)[item.sku] || 0)}
@@ -1274,6 +1281,9 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
 
         <div className="mt-4 rounded-xl bg-base-200 p-4">
           <div className="flex flex-wrap items-end gap-3">
+            {(canMarkShipped || canMarkDelivered) && (
+              <OrderProductionDateField order={order} id={`${trackingInputId}-production`} verifiedDate={order.oldestProductionDate} />
+            )}
             {!isPickup ? (
               <label className="form-control min-w-[280px] flex-1">
                 <div className="label py-0">
@@ -1351,7 +1361,8 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
               onClick={() => {
                 const element = document.getElementById(trackingInputId);
                 const skipEmailElement = document.getElementById(skipShippedEmailInputId);
-                markShipped(order, element?.value || "", Boolean(skipEmailElement?.checked));
+                const productionDate = document.getElementById(`${trackingInputId}-production`)?.value || "";
+                markShipped(order, element?.value || "", Boolean(skipEmailElement?.checked), productionDate);
               }}
             >
               {savingId === `${order.sourceType}:${order.id}`
@@ -1390,10 +1401,19 @@ export default function AdminOrdersList({ initialOrders = [], orderEntryConfig =
               onClick={() => {
                 const element = document.getElementById(deliveredAtInputId);
                 const skipEmailElement = document.getElementById(skipDeliveredEmailInputId);
-                markDelivered(order, element?.value || "", Boolean(skipEmailElement?.checked));
+                const productionDate = document.getElementById(`${trackingInputId}-production`)?.value || "";
+                markDelivered(order, element?.value || "", Boolean(skipEmailElement?.checked), productionDate);
               }}
             >
               {savingId === `${order.sourceType}:${order.id}` ? "Saving..." : "Mark as delivered"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={!normalizeWhatsAppPhone(order.phone)}
+              onClick={() => openWhatsAppThread(order.phone, buildFeedbackWhatsAppMessage())}
+            >
+              Request feedback
             </button>
             <label className="label cursor-pointer gap-2 py-0">
               <input

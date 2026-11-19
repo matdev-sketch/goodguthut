@@ -3,7 +3,7 @@ import { getOrderMinimumLeadDays } from "@/libs/order-delivery";
 import connectMongo from "@/libs/mongoose";
 import { calculateDeliveryQuote } from "@/libs/delivery";
 import { getPlaceDetails } from "@/libs/places";
-import { getActiveWindowFilter, MAX_PER_ORDER_LIMIT } from "@/libs/preorder-windows";
+import { getActiveWindowFilter } from "@/libs/preorder-windows";
 import {
   getEffectiveSkuLeadTimeDays,
   getSkuMap,
@@ -17,7 +17,7 @@ import {
   sanitizeMinimumLeadDays,
   sanitizeRecurringMinTotalQuantity,
 } from "@/libs/subscription-settings";
-import { MAX_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 import PreorderWindow from "@/models/PreorderWindow";
 import {
   isValidAddress,
@@ -45,15 +45,19 @@ import {
   getSeasonalCoverageError,
 } from "@/libs/recurring-seasonal-policy";
 
-export const sanitizeSubscriptionItems = (items = []) =>
-  items
-    .map((item) => ({
-      sku: (item.sku || "").trim().toUpperCase(),
-      productName: (item.productName || "").trim(),
-      quantity: Number(item.quantity || 0),
-      unitPrice: Number(item.unitPrice || 0),
-    }))
-    .filter((item) => item.sku && item.quantity > 0);
+export const sanitizeSubscriptionItems = (items = []) => {
+  const seenSkus = new Set();
+  return (Array.isArray(items) ? items : []).map((item) => {
+    const sku = String(item?.sku || "").trim().toUpperCase();
+    const quantity = Number(item?.quantity);
+    if (!sku || !Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new Error("Each item needs a valid SKU and a positive whole quantity.");
+    }
+    if (seenSkus.has(sku)) throw new Error(`SKU ${sku} must appear only once per order.`);
+    seenSkus.add(sku);
+    return { sku, quantity };
+  });
+};
 
 export const getSubscriptionSetupContext = async () => {
   await connectMongo();
@@ -123,7 +127,7 @@ export const getSubscriptionSetupContext = async () => {
   };
 };
 
-export const buildSubscriptionRequest = async (body = {}, { prepaid = false, allowMissingEmail = false } = {}) => {
+export const buildSubscriptionRequest = async (body = {}, { prepaid = false, allowRequestedDeliveryDate = false, existingSchedule = null } = {}) => {
   const name = normalizeName(body.name || "");
   const email = normalizeEmail(body.email || "");
   const phone = normalizePhone(body.phone || "");
@@ -132,7 +136,8 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
   const sessionToken = normalizeSessionToken(body.addressSessionToken || "");
   const cadence = String(body.cadence || "").trim().toLowerCase();
   const durationWeeks = Number(body.durationWeeks || 0);
-  const requestedStartDate = String(body.startDate || "").trim();
+  const lockedStartDate = existingSchedule?.startDate || existingSchedule?.firstDeliveryDate || "";
+  const requestedStartDate = lockedStartDate || (allowRequestedDeliveryDate ? String(body.startDate || "").trim() : "");
   const selectionMode = body.selectionMode === "combo" ? "combo" : "custom";
   const comboId = String(body.comboId || "").trim();
   const requestItems = sanitizeSubscriptionItems(body.items);
@@ -145,7 +150,7 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     throw new Error("Enter a valid name.");
   }
 
-  if ((!allowMissingEmail || email) && !isValidEmail(email)) {
+  if (!isValidEmail(email)) {
     throw new Error("Enter a valid email address.");
   }
 
@@ -187,9 +192,10 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     freeDeliveryThreshold,
     deliveryDaysOfWeek,
     minimumLeadDays: configuredMinimumLeadDays,
-    recurringMinTotalQuantity,
+    recurringMinTotalQuantity: configuredRecurringMinimum,
     currency,
   } = await getSubscriptionSetupContext();
+  const recurringMinTotalQuantity = sanitizeRecurringMinTotalQuantity(configuredRecurringMinimum);
   const skuMap = getSkuMap(skuCatalog);
   const selectedCombo =
     selectionMode === "combo" ? comboCatalog.find((combo) => combo.id === comboId) : null;
@@ -215,8 +221,12 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
       throw new Error(`SKU ${item.sku} is not currently available`);
     }
 
-    if (item.quantity > MAX_PER_ORDER_LIMIT) {
-      throw new Error(`SKU ${item.sku} maximum quantity per subscription is ${MAX_PER_ORDER_LIMIT}`);
+    if (catalogItem.inventoryOnly) {
+      throw new Error(`SKU ${item.sku} is only available as a one-time order.`);
+    }
+    const maximum = getSkuMaximumOrderQuantity(catalogItem);
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maximum) {
+      throw new Error(`SKU ${item.sku} maximum quantity per subscription is ${maximum}`);
     }
 
     const unitPrice = Math.max(0, Number(catalogItem.unitPrice ?? item.unitPrice ?? 0));
@@ -232,23 +242,19 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     };
   });
 
-  if (prepaid) assertSubscriptionBox(items, skuCatalog, durationWeeks);
+  if (prepaid) assertSubscriptionBox(items, skuCatalog, recurringMinTotalQuantity);
   const weeklySubtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
   const pricing = prepaid ? calculatePrepaidSubscriptionPrice({ weeklySubtotal, durationWeeks, code: body.discountCode }) : { subtotal: weeklySubtotal, total: weeklySubtotal };
   const subtotal = pricing.subtotal;
   const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
 
-  if (totalQuantity < (prepaid ? 6 : recurringMinTotalQuantity)) {
+  if (totalQuantity < recurringMinTotalQuantity) {
     throw new Error(
       `Subscriptions must include at least ${recurringMinTotalQuantity} bottles.`
     );
   }
 
-  if (totalQuantity > MAX_TOTAL_QTY) {
-    throw new Error(`Subscriptions cannot include more than ${MAX_TOTAL_QTY} bottles.`);
-  }
-
-  if (deliveryDaysOfWeek.length === 0) {
+  if (!lockedStartDate && deliveryDaysOfWeek.length === 0) {
     throw new Error("Subscriptions are not available until delivery days are configured.");
   }
 
@@ -268,7 +274,7 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     throw new Error("There are no delivery dates available in the next 30 days.");
   }
 
-  if (
+  if (!lockedStartDate &&
     !isValidSubscriptionStartDate({
       startDate,
       deliveryDaysOfWeek,
@@ -336,12 +342,12 @@ export const buildSubscriptionRequest = async (body = {}, { prepaid = false, all
     selectionMode,
     comboId: selectedCombo?.id || "",
     comboName: selectedCombo?.name || "",
-    deliveryDaysOfWeek,
-    minimumLeadDays,
+    deliveryDaysOfWeek: lockedStartDate ? existingSchedule.deliveryDaysOfWeek ?? deliveryDaysOfWeek : deliveryDaysOfWeek,
+    minimumLeadDays: lockedStartDate ? existingSchedule.minimumLeadDays ?? minimumLeadDays : minimumLeadDays,
     recurringMinTotalQuantity,
     startDate,
-    firstDeliveryDate: startDate,
-    nextDeliveryDate: getNextSubscriptionDeliveryDate({
+    firstDeliveryDate: existingSchedule?.firstDeliveryDate || startDate,
+    nextDeliveryDate: existingSchedule?.nextDeliveryDate || getNextSubscriptionDeliveryDate({
       startDate,
       cadence,
       paidCount: 0,

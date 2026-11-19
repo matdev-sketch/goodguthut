@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 import toJSON from "./plugins/toJSON";
 
 const skuSchema = mongoose.Schema(
@@ -42,6 +43,12 @@ const skuSchema = mongoose.Schema(
       type: String,
       trim: true,
       maxlength: 240,
+      default: "",
+    },
+    ingredientsLabel: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
       default: "",
     },
     benefits: {
@@ -99,6 +106,17 @@ const skuSchema = mongoose.Schema(
       type: Boolean,
       default: false,
       index: true,
+    },
+    inventoryOnly: {
+      type: Boolean,
+      default: false,
+    },
+    maximumOrderQuantity: {
+      type: Number,
+      default: null,
+      min: 1,
+      max: MAX_SKU_ORDER_QUANTITY,
+      validate: (value) => value === null || Number.isSafeInteger(value),
     },
     inventoryOnHand: {
       type: Number,

@@ -2,7 +2,6 @@ import { calculateDeliveryQuote } from "@/libs/delivery";
 import { applyDeliveryFeePerksToQuote } from "@/libs/geo-perks";
 import { resolveDiscountCode } from "@/libs/discount-codes";
 import { getPlaceDetails } from "@/libs/places";
-import { MAX_PER_ORDER_LIMIT } from "@/libs/preorder-windows";
 import {
   isValidAddress,
   isValidEmail,
@@ -27,10 +26,10 @@ import {
   isValidSubscriptionStartDate,
 } from "@/libs/subscription-schedule";
 import { getOrderMinimumLeadDays } from "@/libs/order-delivery";
-import { MAX_TOTAL_QTY, ONE_TIME_MIN_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity, getSkuOrderQuantityLimit } from "@/libs/order-quantity";
 import { calculateSmallCartFee } from "@/libs/cart-fee";
 
-const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}) => {
+const buildOneTimeRequest = async (body = {}, { allowRequestedDeliveryDate = false } = {}) => {
   const name = normalizeName(body.name || "");
   const email = normalizeEmail(body.email || "");
   const phone = normalizePhone(body.phone || "");
@@ -40,13 +39,13 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
   const selectionMode = body.selectionMode === "combo" ? "combo" : "custom";
   const comboId = String(body.comboId || "").trim();
   const requestItems = sanitizeSubscriptionItems(body.items);
-  const requestedStartDate = String(body.startDate || "").trim();
+  const requestedStartDate = allowRequestedDeliveryDate ? String(body.startDate || "").trim() : "";
 
   if (!name || !isValidName(name)) {
     throw new Error("Enter a valid name.");
   }
 
-  if ((!allowMissingEmail || email) && !isValidEmail(email)) {
+  if (!isValidEmail(email)) {
     throw new Error("Enter a valid email address.");
   }
 
@@ -109,8 +108,13 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
       throw new Error(`SKU ${item.sku} is not currently available`);
     }
 
-    if (item.quantity > MAX_PER_ORDER_LIMIT) {
-      throw new Error(`SKU ${item.sku} maximum quantity per order is ${MAX_PER_ORDER_LIMIT}`);
+    const maximum = getSkuMaximumOrderQuantity(catalogItem);
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maximum) {
+      throw new Error(`SKU ${item.sku} maximum quantity per order is ${maximum}`);
+    }
+    const available = getSkuOrderQuantityLimit(catalogItem);
+    if (item.quantity > available) {
+      throw new Error(available ? `SKU ${item.sku} has only ${available} available to order.` : `SKU ${item.sku} is out of stock.`);
     }
 
     const unitPrice = Math.max(0, Number(catalogItem.unitPrice ?? item.unitPrice ?? 0));
@@ -132,16 +136,6 @@ const buildOneTimeRequest = async (body = {}, { allowMissingEmail = false } = {}
     subtotal,
     phone,
   });
-
-  if (totalQuantity < ONE_TIME_MIN_TOTAL_QTY) {
-    throw new Error(
-      `Orders must include at least ${ONE_TIME_MIN_TOTAL_QTY} bottle${ONE_TIME_MIN_TOTAL_QTY === 1 ? "" : "s"}.`
-    );
-  }
-
-  if (totalQuantity > MAX_TOTAL_QTY) {
-    throw new Error(`Orders cannot include more than ${MAX_TOTAL_QTY} bottles.`);
-  }
 
   if (deliveryDaysOfWeek.length === 0) {
     throw new Error("Orders are not available until delivery days are configured.");
@@ -242,7 +236,7 @@ export const buildOrderPlanRequest = async (body = {}, options = {}) => {
   if (["recurring", "subscription"].includes(mode)) {
     const recurringRequest = await buildSubscriptionRequest(body, {
       prepaid: true,
-      allowMissingEmail: options.allowMissingEmail === true,
+      allowRequestedDeliveryDate: options.allowRequestedDeliveryDate === true,
     });
     return {
       ...recurringRequest,

@@ -6,6 +6,7 @@ import {
 import config from "@/config";
 import { emailTemplate } from "@/libs/emailTemplate";
 import { sendResendEmail } from "@/libs/resend";
+import { formatShipmentArrival, getEstimatedArrivalAt } from "@/libs/shipment-eta";
 import { formatSubscriptionDate } from "@/libs/subscription-schedule";
 
 export {
@@ -35,17 +36,6 @@ const escapeHtml = (value = "") =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-const formatDateTime = (value) => {
-  if (!value) {
-    return "";
-  }
-
-  return new Date(value).toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-};
-
 const formatItemSummary = (items = [], separator = "\n") =>
   (Array.isArray(items) ? items : [])
     .filter((item) => Number(item?.quantity || 0) > 0)
@@ -67,7 +57,7 @@ export const sendOrderPlanShippedEmail = async ({ orderPlan }) => {
   }
 
   const trackingLink = orderPlan.shipment?.trackingLink || "";
-  const estimatedArrivalAt = orderPlan.shipment?.estimatedArrivalAt || null;
+  const estimatedArrivalAt = trackingLink ? null : getEstimatedArrivalAt();
   const deliveryDate = formatSubscriptionDate(
     orderPlan.nextDeliveryDate || orderPlan.firstDeliveryDate || orderPlan.startDate
   );
@@ -77,7 +67,7 @@ export const sendOrderPlanShippedEmail = async ({ orderPlan }) => {
   const trackingLine = trackingLink
     ? `Track your order here: ${trackingLink}`
     : estimatedArrivalAt
-      ? `Estimated arrival: around ${formatDateTime(estimatedArrivalAt)}.`
+      ? `Estimated arrival: around ${formatShipmentArrival(estimatedArrivalAt)} IST.`
       : "";
 
   await sendResendEmail({
@@ -108,7 +98,7 @@ export const sendOrderPlanShippedEmail = async ({ orderPlan }) => {
           trackingLink
             ? `<p><a href="${escapeHtml(trackingLink)}">Track your order here</a></p>`
             : estimatedArrivalAt
-              ? `<p><strong>Estimated arrival:</strong> ${escapeHtml(formatDateTime(estimatedArrivalAt))}</p>`
+              ? `<p><strong>Estimated arrival:</strong> ${escapeHtml(formatShipmentArrival(estimatedArrivalAt))} IST</p>`
               : ""
         }
       `,
@@ -118,5 +108,5 @@ export const sendOrderPlanShippedEmail = async ({ orderPlan }) => {
     replyTo: config.mailgun.forwardRepliesTo,
   });
 
-  return { status: "sent" };
+  return { status: "sent", estimatedArrivalAt };
 };

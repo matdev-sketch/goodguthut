@@ -619,7 +619,7 @@ export async function POST(req) {
       });
 
       if (orderPlan) {
-        const shouldSendConfirmationEmail = !orderPlan.notifications?.confirmationEmailSentAt;
+        const shouldSendConfirmationEmail = orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt;
         const shouldSendAdminOrderEmail = !orderPlan.notifications?.adminOrderEmailSentAt;
 
         applyCapturedOrderPlanPayment({
@@ -761,7 +761,7 @@ export async function POST(req) {
       switch (event.event) {
         case "payment.captured":
         case "order.paid": {
-          const shouldSendConfirmationEmail = !orderPlan.notifications?.confirmationEmailSentAt;
+          const shouldSendConfirmationEmail = orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt;
           const shouldSendAdminOrderEmail = !orderPlan.notifications?.adminOrderEmailSentAt;
 
           applyCapturedOrderPlanPayment({

@@ -288,6 +288,7 @@ const invoiceSourceSchema = mongoose.Schema(
       trim: true,
       required: true,
     },
+    orderNumber: { type: String, trim: true, default: "" },
   },
   { _id: false }
 );
@@ -393,6 +394,7 @@ const invoiceSchema = mongoose.Schema(
       type: Date,
       default: null,
     },
+    paymentStatus: { type: String, trim: true, default: "" },
     invoiceDate: {
       type: Date,
       default: Date.now,

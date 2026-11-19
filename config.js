@@ -3,6 +3,12 @@ const config = {
   appDescription:
     "Good Gut Hut crafts fermented non-alcoholic drinks that are slowly brewed and made with care.",
   domainName: "goodguthut.com",
+  storefront: {
+    // Publish only approved photos, videos, and customer quotes.
+    productionPhoto: null, // { src, alt }
+    productionVideoUrl: "",
+    testimonials: [], // [{ quote, name }]
+  },
   crisp: {
     id: "",
     onlyShowOnRoutes: ["/"],

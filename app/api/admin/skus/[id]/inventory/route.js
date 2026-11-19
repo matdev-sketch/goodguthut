@@ -4,7 +4,7 @@ import connectMongo from "@/libs/mongoose";
 import {
   cleanupExpiredInventoryHolds,
   getSkuInventoryBatchSummary,
-  getSkuInventorySummary,
+  getSkuInventorySummaries,
   listSkuInventoryBatches,
   listSkuInventoryMovements,
   updateSkuInventory,
@@ -34,14 +34,15 @@ export async function GET(_req, { params }) {
   if (!sku) {
     return NextResponse.json({ error: "SKU not found." }, { status: 404 });
   }
-  const [movements, batches, batchSummary] = await Promise.all([
+  const [movements, batches, batchSummary, inventory] = await Promise.all([
     listSkuInventoryMovements({ sku: sku.sku }),
     listSkuInventoryBatches({ skuId: sku._id }),
     getSkuInventoryBatchSummary({ sku }),
+    getSkuInventorySummaries([sku]),
   ]);
 
   return NextResponse.json({
-    sku: { ...serialize(sku), ...getSkuInventorySummary(sku) },
+    sku: { ...serialize(sku), ...inventory.get(String(sku._id)) },
     movements: serialize(movements),
     batches: serialize(batches),
     batchSummary,
@@ -63,6 +64,7 @@ export async function PATCH(req, { params }) {
       action,
       onHand: body?.onHand,
       batchCode: body?.batchCode,
+      productionDate: body?.productionDate,
       quantity: body?.quantity,
       note: body?.note,
       actor: {
@@ -75,13 +77,14 @@ export async function PATCH(req, { params }) {
       return NextResponse.json({ error: "SKU not found." }, { status: 404 });
     }
 
-    const [movements, batches, batchSummary] = await Promise.all([
+    const [movements, batches, batchSummary, inventory] = await Promise.all([
       listSkuInventoryMovements({ sku: sku.sku }),
       listSkuInventoryBatches({ skuId: sku._id }),
       getSkuInventoryBatchSummary({ sku }),
+      getSkuInventorySummaries([sku]),
     ]);
     return NextResponse.json({
-      sku: { ...serialize(sku), ...getSkuInventorySummary(sku) },
+      sku: { ...serialize(sku), ...inventory.get(String(sku._id)) },
       movements: serialize(movements),
       batches: serialize(batches),
       batchSummary,

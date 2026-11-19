@@ -3,8 +3,10 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Dialog, Transition } from "@headlessui/react";
 import Image from "next/image";
+import Link from "next/link";
 import { PREPAID_SUBSCRIPTION_WEEKS, SUBSCRIPTION_PROCESSING_FEE } from "@/libs/prepaid-subscriptions";
 
+const isSubscribable = (product) => product.category === "kanji" && product.status === "active" && !product.inventoryOnly;
 const money = (value, currency) => new Intl.NumberFormat("en-IN", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(value);
 
 function QuantityControl({ name, quantity, onChange, canAdd = true }) {
@@ -37,7 +39,7 @@ function QuantityControl({ name, quantity, onChange, canAdd = true }) {
   );
 }
 
-export default function OrderShop({ products, items, cart, isSubscription, onModeChange, onQuantityChange, durationWeeks, onDurationChange, currency, weeklySubtotal, total, processingFee, smallCartFee, discountAmount, deliveryFee, hasDeliveryQuote, eligibility, maxQuantity, onContinue, basketRef, validationMessage = "" }) {
+export default function OrderShop({ products, items, cart, isSubscription, onModeChange, onQuantityChange, durationWeeks, onDurationChange, currency, weeklySubtotal, total, processingFee, smallCartFee, discountAmount, deliveryFee, hasDeliveryQuote, eligibility, recurringMinTotalQuantity, getSkuMaxSelectable, onContinue, basketRef, validationMessage = "" }) {
   const [category, setCategory] = useState("all");
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [showMobileBag, setShowMobileBag] = useState(false);
@@ -51,14 +53,38 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
   const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
   const categories = [...new Map(products.map((item) => [item.category, item.categoryLabel || "Other"])).entries()];
   const shownProducts = category === "all" ? products : products.filter((item) => item.category === category);
-  const canSubscribe = products.some((item) => item.category === "kanji" && item.status === "active");
-  const invalidSubscriptionItem = items.some((item) => !products.some((product) => product.sku === item.sku && product.category === "kanji" && product.status === "active"));
-  const validSelection = totalQuantity > 0 && totalQuantity <= maxQuantity && (!isSubscription || (totalQuantity === 6 && !invalidSubscriptionItem && eligibility.isEligible));
+  const canSubscribe = products.some(isSubscribable);
+  const invalidSubscriptionItem = items.some((item) => !products.some((product) => product.sku === item.sku && isSubscribable(product)));
+  const overLimitItem = items.find((item) => item.quantity > getSkuMaxSelectable(item.sku));
+  const neededQuantity = Math.max(0, recurringMinTotalQuantity - totalQuantity);
+  const validSelection = totalQuantity > 0 && items.length <= 12 && !overLimitItem &&
+    (!isSubscription || (!neededQuantity && !invalidSubscriptionItem && eligibility.isEligible));
   const selectionMessage = invalidSubscriptionItem
-    ? "Subscriptions are available for kanji. Remove other products or choose one-time."
-    : totalQuantity < 6 ? `Add ${6 - totalQuantity} more bottle${6 - totalQuantity === 1 ? "" : "s"} to complete your six-pack.`
-      : totalQuantity > 6 ? `Remove ${totalQuantity - 6} bottle${totalQuantity - 6 === 1 ? "" : "s"} to make a six-pack.`
-        : eligibility.reason || "Your six-pack is ready. A fresh batch, every week.";
+    ? "Remove items unavailable for subscriptions or choose a one-time order."
+    : neededQuantity ? `Add ${neededQuantity} more ${neededQuantity === 1 ? "bottle" : "bottles"} to reach the weekly minimum.`
+      : eligibility.reason || "Your weekly bag is ready.";
+  const canAddSku = (sku, quantity) => quantity < getSkuMaxSelectable(sku) && (quantity > 0 || items.length < 12);
+  const focusedSku = useRef(null);
+  const handledProductFocus = useRef(false);
+
+  useEffect(() => {
+    if (handledProductFocus.current || !products.length) return;
+    handledProductFocus.current = true;
+    const sku = new URLSearchParams(window.location.search).get("sku");
+    const product = products.find((item) => item.sku === sku);
+    if (!product) return;
+    focusedSku.current = sku;
+    setCategory(product.category);
+  }, [products]);
+
+  useEffect(() => {
+    if (!focusedSku.current) return;
+    const target = document.getElementById(`shop-product-${focusedSku.current}`);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+    focusedSku.current = null;
+  }, [category]);
 
   useEffect(() => {
     if (!showMobileBag) return;
@@ -75,7 +101,10 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
 
   const continueToDelivery = () => {
     if (!validSelection) {
-      setSelectionError(isSubscription ? selectionMessage : `Choose up to ${maxQuantity} bottles.`);
+      if (invalidSubscriptionItem && isSubscription) setSelectionError(selectionMessage);
+      else if (overLimitItem) setSelectionError(`${overLimitItem.productName} is unavailable at that quantity. Update your bag to continue.`);
+      else if (items.length > 12) setSelectionError("Choose up to 12 different products.");
+      else if (isSubscription) setSelectionError(selectionMessage);
       return;
     }
     setSelectionError("");
@@ -93,22 +122,22 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
     return (
       <>
           <div className="shop-basket-heading"><Heading id={mobile ? "shop-mobile-basket-title" : "shop-basket-title"} ref={titleRef} tabIndex={-1}>Your bag</Heading><span className="shop-basket-count"><span key={totalQuantity} className="shop-count-update">{totalQuantity} {totalQuantity === 1 ? "item" : "items"}</span></span></div>
-          <p className="shop-muted">A little good for your everyday.</p>
+
           <div id={mobile ? undefined : "subscriptions"} className="shop-mode" data-subscription={isSubscription} role="group" aria-label="Order frequency">
             <button type="button" aria-pressed={!isSubscription} onClick={() => { onModeChange(false); setSelectionError(""); }}>One-time</button>
-            <button type="button" aria-pressed={isSubscription} disabled={!canSubscribe} onClick={() => { if (!isSubscription) setShowConfirmation(true); }}>Subscribe <span>6 / week</span></button>
+            <button type="button" aria-pressed={isSubscription} disabled={!canSubscribe} onClick={() => { if (!isSubscription) setShowConfirmation(true); }}>Subscribe <span>Weekly</span></button>
           </div>
-          <p className="shop-mode-note">{isSubscription ? "Six kanji bottles each week. Even for a one-week trial." : "Just this order. We use ready stock first and brew the rest fresh."}</p>
+          <p className="shop-mode-note">{isSubscription ? "Choose your kanji and pay once for weekly deliveries. Delivery is included." : "A single delivery. Delivery fees are calculated at checkout."}</p>
 
-          {isSubscription && <div className="shop-six-pack"><div><strong>Your weekly six-pack</strong><span>{totalQuantity} / 6</span></div><div className="shop-pack-slots" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <span key={i} className={i < totalQuantity ? "filled" : ""} />)}</div><p role="status">{selectionMessage}</p></div>}
+          {isSubscription && <div className="shop-six-pack"><div><strong>Your weekly bag</strong><span>{totalQuantity} selected · minimum {recurringMinTotalQuantity}</span></div><p role="status">{selectionMessage}</p></div>}
 
-          {items.length ? <ul className="shop-bag-items">{items.map((item) => <li key={item.sku}><div><strong>{item.productName}</strong><span>{money(item.unitPrice, currency)} each</span><QuantityControl name={item.productName} quantity={item.quantity} canAdd={totalQuantity < (isSubscription ? 6 : maxQuantity)} onChange={(next) => {
+          {items.length ? <ul className="shop-bag-items">{items.map((item) => <li key={item.sku}><div><strong>{item.productName}</strong><span>{money(item.unitPrice, currency)} each</span><QuantityControl name={item.productName} quantity={item.quantity} canAdd={canAddSku(item.sku, item.quantity)} onChange={(next) => {
             onQuantityChange(item.sku, next);
             setSelectionError("");
             if (next === 0) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
           }} /></div><strong>{money(item.lineTotal, currency)}</strong></li>)}</ul> : <div className="shop-empty-bag"><span aria-hidden="true">＋</span><strong>Your next good habit starts here.</strong><p>Add a few favourites from the menu.</p>{mobile && <button type="button" className="shop-dialog-cancel" onClick={() => setShowMobileBag(false)}>Continue shopping</button>}</div>}
 
-          {isSubscription && <fieldset className="shop-duration"><legend>How many weeks?</legend><div>{PREPAID_SUBSCRIPTION_WEEKS.map((weeks) => <button key={weeks} type="button" aria-pressed={durationWeeks === weeks} onClick={() => onDurationChange(weeks)}><strong>{weeks === 1 ? "1-week trial" : `${weeks} weeks`}</strong><span>{weeks * 6} bottles total</span></button>)}</div><p>Pay once. Delivery included. No auto-renewal.</p></fieldset>}
+          {isSubscription && <fieldset className="shop-duration"><legend>How many weeks?</legend><div>{PREPAID_SUBSCRIPTION_WEEKS.map((weeks) => <button key={weeks} type="button" aria-pressed={durationWeeks === weeks} onClick={() => onDurationChange(weeks)}><strong>{weeks === 1 ? "1-week trial" : `${weeks} weeks`}</strong><span>{weeks * totalQuantity} bottles total</span></button>)}</div><p>Pay once. Delivery included. No auto-renewal.</p></fieldset>}
           <div className="shop-bag-total">
             <div><span>{isSubscription ? `Bottles · ${durationWeeks} ${durationWeeks === 1 ? "week" : "weeks"}` : "Items"}</span><span>{money(weeklySubtotal * (isSubscription ? durationWeeks : 1), currency)}</span></div>
             {processingFee > 0 && <div><span>Processing · once per plan</span><span>{money(processingFee, currency)}</span></div>}
@@ -119,7 +148,7 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
           </div>
           {(selectionError || validationMessage) && <p className="shop-selection-error" role="alert">{selectionError || validationMessage}</p>}
           <button type="button" className="shop-continue" disabled={!items.length} onClick={continueToDelivery}>Continue to delivery <span aria-hidden="true">→</span></button>
-          <p className="shop-checkout-note">Choose your delivery date next.<br />One-time orders and subscriptions share our delivery runs.</p>
+
       </>
     );
   };
@@ -131,16 +160,16 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
         <div className="shop-dialog-position">
           <Dialog.Panel className="shop-dialog-panel">
             <p className="shop-eyebrow">YOUR WEEKLY RITUAL</p>
-            <Dialog.Title>Make it a six-pack?</Dialog.Title>
-            <Dialog.Description>Subscriptions come as exactly six kanji bottles per week. Keep your favourite mix and choose a one-week trial, two weeks, or four weeks.</Dialog.Description>
+            <Dialog.Title>Switch to weekly deliveries?</Dialog.Title>
+            <Dialog.Description>Choose at least {recurringMinTotalQuantity} kanji {recurringMinTotalQuantity === 1 ? "bottle" : "bottles"} per week. Keep your favourite mix for a trial, two weeks, or four weeks.</Dialog.Description>
             <div className="shop-dialog-info">
               <strong>Always made fresh for you.</strong>
               <p>Every delivery comes from a fresh batch, including the one-week trial. Pay once upfront, with delivery included and a single {money(SUBSCRIPTION_PROCESSING_FEE, currency)} processing fee. No automatic renewal.</p>
             </div>
-            {totalQuantity !== 6 && <p className="shop-dialog-hint">{totalQuantity ? `You have ${totalQuantity} bottle${totalQuantity === 1 ? "" : "s"} in your bag. You can adjust your mix to six next.` : "Start with any mix of six kanji bottles."}</p>}
-            {invalidSubscriptionItem && <p className="shop-dialog-hint">Your bag includes other products. Remove those to build a kanji subscription, or keep your one-time order.</p>}
+            {neededQuantity > 0 && <p className="shop-dialog-hint">You can adjust your bag to reach the weekly minimum after switching.</p>}
+            {invalidSubscriptionItem && <p className="shop-dialog-hint">Your bag includes items unavailable for subscriptions. Remove them to subscribe, or keep your one-time order.</p>}
             <button type="button" className="shop-continue" onClick={() => { onModeChange(true); setShowConfirmation(false); setSelectionError(""); }}>
-              {totalQuantity === 6 && !invalidSubscriptionItem ? "Yes, make it a subscription" : "Build my six-pack"}<span aria-hidden="true">→</span>
+              Switch to subscription<span aria-hidden="true">→</span>
             </button>
             <button ref={cancelRef} type="button" className="shop-dialog-cancel" onClick={() => setShowConfirmation(false)}>Keep my one-time order</button>
           </Dialog.Panel>
@@ -165,20 +194,20 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
           <div key={category} className="shop-product-grid">
             {shownProducts.map((product, index) => {
               const qty = Number(cart[product.sku] || 0);
-              const subscriptionEligible = product.category === "kanji" && product.status === "active";
-              const canAdd = product.status === "active" && totalQuantity < (isSubscription ? 6 : maxQuantity) && (!isSubscription || subscriptionEligible);
+              const subscriptionEligible = isSubscribable(product);
+              const canAdd = canAddSku(product.sku, qty);
               return (
-                <article key={product.sku} className={`shop-product ${qty ? "is-selected" : ""}`} style={{ "--product-order": Math.min(index, 5) }}>
+                <article key={product.sku} id={`shop-product-${product.sku}`} tabIndex={-1} className={`shop-product ${qty ? "is-selected" : ""}`} style={{ "--product-order": Math.min(index, 5) }}>
                   <div className="shop-product-image">
                     <Image src={product.imageUrl || "/images/logo.jpg"} alt={product.name} width={640} height={640} sizes="(max-width: 760px) 50vw, 33vw" unoptimized={Boolean(product.imageUrl && !product.imageUrl.startsWith("/") && !product.imageUrl.startsWith("https://lyibwsv49t2szell.public.blob.vercel-storage.com/"))} />
                     {qty > 0 && <span className="shop-selected-mark" aria-label="In your bag">✓</span>}
                   </div>
                   <div className="shop-product-copy">
                     <p className="shop-product-kind">{product.packLabel || product.categoryLabel}</p>
-                    <h3>{product.name}</h3>
+                    <h3><Link className="hover:underline focus-visible:underline" href={`/products/${encodeURIComponent(product.sku)}`}>{product.name}</Link></h3>
                     <div className="shop-product-bottom"><strong>{money(product.unitPrice, currency)}<small> / {product.category === "pickles" ? "jar" : "bottle"}</small></strong><QuantityControl name={product.name} quantity={qty} canAdd={canAdd} onChange={(next) => { onQuantityChange(product.sku, next); setSelectionError(""); }} /></div>
                     <p className="shop-product-note">{product.note || "Slowly fermented, full of character. Made with care in small batches."}</p>
-                    <p className="shop-stock"><span aria-hidden="true" />{product.status !== "active" ? "Temporarily unavailable" : isSubscription ? subscriptionEligible ? "Available for your plan" : "Available as a one-time order" : product.inventoryTrackingEnabled && Number(product.inventoryAvailable) > 0 ? "In stock · scheduled delivery" : "Available to order"}</p>
+                    <p className="shop-stock"><span aria-hidden="true" />{product.status !== "active" ? "Temporarily unavailable" : product.inventoryOnly && Number(product.inventoryAvailable) < 1 ? "Out of stock" : isSubscription ? subscriptionEligible ? "Available for your plan" : "Available as a one-time order" : product.inventoryTrackingEnabled && Number(product.inventoryAvailable) > 0 ? "In stock · scheduled delivery" : "Available to order"}</p>
                   </div>
                 </article>
               );

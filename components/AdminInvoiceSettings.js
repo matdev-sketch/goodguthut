@@ -197,16 +197,10 @@ export default function AdminInvoiceSettings({ initialSettings = {}, incompleteS
               </span>
             </div>
           </label>
-          <label className="form-control">
-            <div className="label">
-              <span className="label-text">Document label</span>
-            </div>
-            <input
-              className="input input-bordered"
-              value={settings.invoiceLabel}
-              onChange={(event) => setField("invoiceLabel", event.target.value)}
-            />
-          </label>
+          <div className="rounded-lg bg-base-200 p-4 text-sm">
+            <p className="font-semibold">PDF document label</p>
+            <p className="mt-1">Tax Invoice requires a configured seller GSTIN, registered address and place of supply. Other PDFs are labeled Invoice.</p>
+          </div>
           <label className="form-control">
             <div className="label">
               <span className="label-text">Delivery HSN/SAC</span>

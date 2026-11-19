@@ -11,7 +11,7 @@ const load = (path, dependencies, exports) => {
 const json = (body, options = {}) => ({ body, status: options.status || 200 });
 const createOrder = () => ({
   id: "0123456789abcdef01234567", orderNumber: "GGH-TEST", source: "admin", mode: "one_time", paymentType: "one_time",
-  name: "QR Customer", currency: "INR", total: 1090, status: "payment_pending",
+  name: "QR Customer", email: "customer@example.test", currency: "INR", total: 1090, status: "payment_pending",
   payment: { provider: "razorpay", status: "pending", qrCodeId: "qr_test" },
   inventory: { status: "held" }, notifications: {}, save: async () => {},
 });
@@ -159,7 +159,7 @@ function creationFixture() {
     readJsonBody: async () => state.body, jsonError: (error, status) => ({ body: { error }, status }), logAbuseEvent: () => {},
     getAdminSessionState: async () => ({ session: state.admin ? { user: { email: "admin@example.test" } } : null, isAdmin: state.admin }),
     isRazorpayConfigured: () => true, getRazorpayPublicConfig: () => ({ isConfigured: true }),
-    buildOrderPlanRequest: async (_body, options) => { state.allowMissingEmail = options.allowMissingEmail; return quote; },
+    buildOrderPlanRequest: async (_body, options) => { state.allowRequestedDeliveryDate = options.allowRequestedDeliveryDate; return quote; },
     connectMongo: async () => {}, reserveNextOrderNumber: async () => "GGH-TEST", WEBSITE_INVENTORY_HOLD_MS: 1800000,
     createOrderPlanWithInventory: async args => { state.reservation = args; return { ...createOrder(), ...args.orderPayload }; },
     createAdminOrderQrPayment: async order => { state.qrCalls++; if (state.failQr) throw new Error("QR unavailable"); order.payment.qrImageUrl = "https://rzp.io/i/test"; },
@@ -184,7 +184,7 @@ test("QR creation requires admin, holds inventory without committing, and never 
   assert.equal(response.status, 200);
   assert.equal(response.body.qrPayment, true);
   assert.equal(response.body.checkoutToken, "");
-  assert.equal(fixture.state.allowMissingEmail, true);
+  assert.equal(fixture.state.allowRequestedDeliveryDate, true);
   assert.equal(fixture.state.reservation.orderPayload.source, "admin");
   assert.equal(fixture.state.reservation.commitImmediately, false);
   assert.equal(fixture.state.reservation.channel, "admin");
@@ -284,7 +284,7 @@ test("public one-time checkout continues to create the original Razorpay checkou
   assert.equal(response.body.razorpay.order_id, "order_web");
   assert.equal(response.body.qrPayment, undefined);
   assert.equal(fixture.state.qrCalls, 0);
-  assert.equal(fixture.state.allowMissingEmail, false);
+  assert.equal(fixture.state.allowRequestedDeliveryDate, false);
   assert.equal(fixture.state.reservation.orderPayload.source, "landing");
 });
 

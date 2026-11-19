@@ -17,19 +17,22 @@ export const getKanjiSubscriptionBoxes = (catalog = []) => {
   return boxes;
 };
 
-export const assertSubscriptionBox = (items = [], catalog = []) => {
-  const variants = new Set(catalog.filter((item) => item.status === "active" && item.category === "kanji").map((item) => item.sku));
+export const assertSubscriptionBox = (items = [], catalog = [], minimumQuantity = 6) => {
+  const variants = new Set(catalog.filter((item) => item.status === "active" && item.category === "kanji" && !item.inventoryOnly).map((item) => item.sku));
   const skus = new Set(items.map((item) => item.sku));
-  if (!items.length || skus.size !== items.length || items.some((item) => !variants.has(item.sku) || !Number.isInteger(item.quantity) || item.quantity <= 0) || items.reduce((sum, item) => sum + item.quantity, 0) !== 6) {
-    throw new Error("Subscriptions require exactly six bottles of active kanji variants per week.");
+  if (!items.length || skus.size !== items.length || items.some((item) => !variants.has(item.sku) || !Number.isSafeInteger(item.quantity) || item.quantity <= 0)) {
+    throw new Error("Subscriptions can only include available kanji variants.");
+  }
+  if (items.reduce((sum, item) => sum + item.quantity, 0) < minimumQuantity) {
+    throw new Error(`Subscriptions must include at least ${minimumQuantity} ${minimumQuantity === 1 ? "bottle" : "bottles"} per week.`);
   }
 };
 
-export const getEligiblePrepaidSubscriptionCombos = (combos = [], catalog = [], durationWeeks = 4) =>
+export const getEligiblePrepaidSubscriptionCombos = (combos = [], catalog = [], minimumQuantity = 6) =>
   combos.filter((combo) => {
     if (combo?.status !== "active") return false;
     try {
-      assertSubscriptionBox(combo.items || [], catalog, durationWeeks);
+      assertSubscriptionBox(combo.items || [], catalog, minimumQuantity);
       return true;
     } catch (_error) {
       return false;

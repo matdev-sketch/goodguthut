@@ -303,6 +303,9 @@ export default function AdminInvoicesList({ initialInvoices = [] }) {
                   )}
                 </td>
                 <td className="text-right">
+                  <a className="btn btn-ghost btn-sm" href={`/api/admin/invoices/${invoice.id}/pdf`}>
+                    Download PDF
+                  </a>
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"

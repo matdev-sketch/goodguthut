@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { MAX_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 
 const createEmptyComboForm = () => ({
   id: "",
@@ -131,13 +131,14 @@ export default function AdminSubscriptionCombosManager({
   };
 
   const updateItemQuantity = (sku, quantity) => {
+    const maximum = getSkuMaximumOrderQuantity(skuCatalog.find((item) => item.sku === sku));
     setComboForm((current) => ({
       ...current,
       items: current.items.map((item) =>
         item.sku === sku
           ? {
               ...item,
-              quantity: Math.max(1, Math.min(MAX_TOTAL_QTY, Number(quantity || 1))),
+              quantity: Math.max(1, Math.min(maximum, Math.round(Number(quantity || 1)))),
             }
           : item
       ),
@@ -234,7 +235,7 @@ export default function AdminSubscriptionCombosManager({
         <div>
           <h2 className="text-lg font-semibold">Sets</h2>
           <p className="text-sm opacity-70">
-            Build fixed 4 to {MAX_TOTAL_QTY} bottle sets that customers can choose at checkout.
+            Build ready-to-go sets using the per-product quantity limits.
           </p>
         </div>
         <button type="button" className="btn btn-primary btn-sm" onClick={startNewCombo}>
@@ -380,7 +381,7 @@ export default function AdminSubscriptionCombosManager({
               <div>
                 <div className="font-medium">Set lineup</div>
                 <div className="text-sm opacity-70">
-                  Keep each combo between 4 and {MAX_TOTAL_QTY} bottles total.
+                  Subscription orders still need to meet the configured weekly minimum.
                 </div>
               </div>
               <div className="badge badge-outline">
@@ -408,7 +409,7 @@ export default function AdminSubscriptionCombosManager({
                     <input
                       type="number"
                       min="1"
-                      max={String(MAX_TOTAL_QTY)}
+                      max={getSkuMaximumOrderQuantity(item.skuData)}
                       className="input input-bordered"
                       value={item.quantity}
                       onChange={(event) => updateItemQuantity(item.sku, event.target.value)}

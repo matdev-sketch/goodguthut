@@ -8,10 +8,11 @@ import {
   markManualOrderPaid,
   releaseOrderInventory,
   replaceManualOrderItems,
+  replaceUnavailableCommittedStock,
   syncRecurringOrderInventory,
 } from "@/libs/inventory";
 import connectMongo from "@/libs/mongoose";
-import { MAX_TOTAL_QTY, ONE_TIME_MIN_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 import OrderPlan from "@/models/OrderPlan";
 import Sku from "@/models/Sku";
 import { recalculateSubscriptionRouteSnapshots } from "@/libs/subscription-route-planner";
@@ -34,9 +35,9 @@ const buildEditedItems = async ({ orderPlan, requestedItems }) => {
   const quantityMap = new Map();
   for (const item of Array.isArray(requestedItems) ? requestedItems : []) {
     const sku = String(item?.sku || "").trim().toUpperCase();
-    const quantity = Math.round(Number(item?.quantity || 0));
-    if (!sku || quantity < 1 || quantity > 10) {
-      throw new Error("Each item needs a valid SKU and a quantity from 1 to 10.");
+    const quantity = Number(item?.quantity);
+    if (!sku || !Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new Error("Each item needs a valid SKU and a positive whole quantity.");
     }
     quantityMap.set(sku, (quantityMap.get(sku) || 0) + quantity);
   }
@@ -45,12 +46,6 @@ const buildEditedItems = async ({ orderPlan, requestedItems }) => {
     throw new Error("Add between 1 and 12 distinct products.");
   }
   const totalQuantity = [...quantityMap.values()].reduce((sum, value) => sum + value, 0);
-  if (totalQuantity < ONE_TIME_MIN_TOTAL_QTY || totalQuantity > MAX_TOTAL_QTY) {
-    throw new Error(
-      `The order must contain between ${ONE_TIME_MIN_TOTAL_QTY} and ${MAX_TOTAL_QTY} items.`
-    );
-  }
-
   const skuCodes = [...quantityMap.keys()];
   const skuDocs = await Sku.find({ sku: { $in: skuCodes }, status: "active" });
   const skuMap = new Map(skuDocs.map((sku) => [sku.sku, sku]));
@@ -64,6 +59,10 @@ const buildEditedItems = async ({ orderPlan, requestedItems }) => {
     const catalogItem = skuMap.get(sku);
     const existingItem = existingMap.get(sku);
     const quantity = quantityMap.get(sku);
+    const maximum = getSkuMaximumOrderQuantity(catalogItem);
+    if (quantity > maximum) {
+      throw new Error(`SKU ${sku} maximum quantity per order is ${maximum}`);
+    }
     const unitPrice = Math.max(
       0,
       Number(existingItem?.unitPrice ?? catalogItem.unitPrice ?? 0)
@@ -129,6 +128,8 @@ export async function PATCH(req, { params }) {
         setPaymentStatus:
           orderPlan.payment?.status === "pending" ? "cancelled" : orderPlan.payment?.status,
       });
+    } else if (action === "replace_stale_stock") {
+      orderPlan = await replaceUnavailableCommittedStock({ orderPlanId: orderPlan.id, actor });
     } else if (action === "retry_commit") {
       orderPlan =
         orderPlan.mode === "recurring"
@@ -152,7 +153,7 @@ export async function PATCH(req, { params }) {
       } catch (routeError) {
         console.error("Failed to refresh delivery routes after manual payment", routeError);
       }
-      if (!orderPlan.notifications?.confirmationEmailSentAt) {
+      if (orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt) {
         try {
           await sendOrderPlanConfirmationEmail({ orderPlan });
           orderPlan.notifications.confirmationEmailSentAt = new Date();

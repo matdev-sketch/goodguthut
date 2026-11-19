@@ -1,8 +1,10 @@
 import Sku from "@/models/Sku";
 import {
   cleanupExpiredInventoryHolds,
+  getSkuInventorySummaries,
   getSkuInventorySummary,
 } from "@/libs/inventory";
+import { MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 
 const LEGACY_SEEDED_SKU_CODES = new Set([
   "GGH-BUG-330",
@@ -115,10 +117,21 @@ export const getEffectiveSkuLeadTimeDays = (
 const normalizePublicText = (value = "", maxLength = 500) =>
   String(value || "").trim().slice(0, maxLength);
 
+export const normalizeSkuMaximumOrderQuantity = (value) => {
+  if (value === null || value === "") return null;
+  const maximum = Number(value);
+  if ((typeof value !== "number" && typeof value !== "string") ||
+      !Number.isSafeInteger(maximum) || maximum < 1 || maximum > MAX_SKU_ORDER_QUANTITY) {
+    throw new RangeError(`Maximum quantity per order must be 1 to ${MAX_SKU_ORDER_QUANTITY}, or blank for the default.`);
+  }
+  return maximum;
+};
+
 export const normalizeSkuPublicMetadata = (body = {}) => ({
   category: normalizeSkuCategory(body.category),
   imageUrl: normalizePublicText(body.imageUrl, 1000),
   shortDescription: normalizePublicText(body.shortDescription, 240),
+  ingredientsLabel: normalizePublicText(body.ingredientsLabel, 1000),
   benefits: normalizePublicText(body.benefits, 500),
   leadTimeDays: Math.max(0, Math.round(Number(body.leadTimeDays || 0))),
   displayOrder: Number.isFinite(Number(body.displayOrder))
@@ -186,6 +199,7 @@ export const filterSkuCatalog = (skuCatalog = []) =>
         categoryLabel: getSkuCategoryLabel(serialized?.category),
         imageUrl: String(serialized?.imageUrl || "").trim(),
         shortDescription: String(serialized?.shortDescription || "").trim(),
+        ingredientsLabel: String(serialized?.ingredientsLabel || "").trim(),
         benefits: String(serialized?.benefits || "").trim(),
         leadTimeDays: Math.max(0, Number(serialized?.leadTimeDays || 0)),
         effectiveLeadTimeDays: Number(serialized?.effectiveLeadTimeDays || 0) > 0
@@ -216,7 +230,11 @@ export const listSkuCatalog = async () => {
     name: 1,
     sku: 1,
   });
-  return filterSkuCatalog(skuCatalog);
+  const inventory = await getSkuInventorySummaries(skuCatalog);
+  return filterSkuCatalog(skuCatalog.map((sku) => ({
+    ...sku.toJSON(),
+    ...inventory.get(String(sku._id)),
+  })));
 };
 
 export const getSkuMap = (skuCatalog = []) =>
@@ -231,6 +249,7 @@ export const getSkuMap = (skuCatalog = []) =>
         categoryLabel: getSkuCategoryLabel(item.category),
         imageUrl: String(item.imageUrl || "").trim(),
         shortDescription: String(item.shortDescription || "").trim(),
+        ingredientsLabel: String(item.ingredientsLabel || "").trim(),
         benefits: String(item.benefits || "").trim(),
         leadTimeDays: Math.max(0, Number(item.leadTimeDays || 0)),
         effectiveLeadTimeDays: Number(item.effectiveLeadTimeDays || 0) > 0
@@ -242,6 +261,7 @@ export const getSkuMap = (skuCatalog = []) =>
         hsnCode: String(item.hsnCode || "").trim(),
         gstRate: Number(item.gstRate || 0),
         status: item.status || "active",
+        maximumOrderQuantity: item.maximumOrderQuantity,
         skuType:
           item.isSeasonal === true || item.skuType === "seasonal"
             ? "seasonal"
@@ -270,6 +290,7 @@ export const hydrateAllowedItems = (allowedItems = [], skuMap) =>
         categoryLabel: "Other",
         imageUrl: "",
         shortDescription: "",
+        ingredientsLabel: "",
         benefits: "",
         leadTimeDays: 0,
         effectiveLeadTimeDays: DEFAULT_CATEGORY_LEAD_TIMES.other,

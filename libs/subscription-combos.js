@@ -1,5 +1,5 @@
 import SubscriptionCombo from "@/models/SubscriptionCombo";
-import { MAX_TOTAL_QTY } from "@/libs/order-quantity";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 
 export const sanitizeSubscriptionComboItems = (items = []) => {
   const seenSkus = new Set();
@@ -29,8 +29,8 @@ export const getSubscriptionComboTotalQuantity = (items = []) =>
 export const validateSubscriptionComboItems = (items = [], skuMap = new Map()) => {
   const normalizedItems = sanitizeSubscriptionComboItems(items);
 
-  if (normalizedItems.length === 0) {
-    throw new Error("Add at least one SKU to the combo.");
+  if (normalizedItems.length === 0 || normalizedItems.length > 12) {
+    throw new Error("Add between 1 and 12 distinct SKUs to the combo.");
   }
 
   normalizedItems.forEach((item) => {
@@ -39,17 +39,11 @@ export const validateSubscriptionComboItems = (items = [], skuMap = new Map()) =
     if (!sku || sku.status !== "active") {
       throw new Error(`SKU ${item.sku} is not currently available`);
     }
+    const maximum = getSkuMaximumOrderQuantity(sku);
+    if (!Number.isInteger(item.quantity) || item.quantity > maximum) {
+      throw new Error(`SKU ${item.sku} needs a whole quantity between 1 and ${maximum}.`);
+    }
   });
-
-  const totalQuantity = getSubscriptionComboTotalQuantity(normalizedItems);
-
-  if (totalQuantity < 4) {
-    throw new Error("Subscription combos must contain at least 4 bottles.");
-  }
-
-  if (totalQuantity > MAX_TOTAL_QTY) {
-    throw new Error(`Subscription combos cannot contain more than ${MAX_TOTAL_QTY} bottles.`);
-  }
 
   return normalizedItems;
 };

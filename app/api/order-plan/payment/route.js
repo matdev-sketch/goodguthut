@@ -243,7 +243,7 @@ export async function PATCH(req) {
       });
       await refreshRouteSnapshots();
 
-      if (!orderPlan.notifications?.confirmationEmailSentAt) {
+      if (orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt) {
         try {
           await sendOrderPlanConfirmationEmail({ orderPlan });
           orderPlan.notifications = {
@@ -363,7 +363,7 @@ export async function PATCH(req) {
     });
     await refreshRouteSnapshots();
 
-    if (!orderPlan.notifications?.confirmationEmailSentAt) {
+    if (orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt) {
       try {
         await sendOrderPlanConfirmationEmail({ orderPlan });
         orderPlan.notifications = {

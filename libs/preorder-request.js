@@ -4,10 +4,8 @@ import { calculateDeliveryQuote } from "@/libs/delivery";
 import { applyDeliveryFeePerksToQuote } from "@/libs/geo-perks";
 import { resolveDiscountCode, normalizeDiscountCode } from "@/libs/discount-codes";
 import { getPlaceDetails } from "@/libs/places";
-import {
-  formatPickupAddress,
-  MAX_PER_ORDER_LIMIT,
-} from "@/libs/preorder-windows";
+import { formatPickupAddress } from "@/libs/preorder-windows";
+import { getSkuMaximumOrderQuantity } from "@/libs/order-quantity";
 import { calculateSmallCartFee } from "@/libs/cart-fee";
 import { getSkuMap, listSkuCatalog, normalizeAllowedItemRefs } from "@/libs/sku-catalog";
 import {
@@ -61,7 +59,7 @@ export const buildPreorderRequest = async (body = {}) => {
     throw new Error("Enter a valid name.");
   }
 
-  if (email && !isValidEmail(email)) {
+  if (!isValidEmail(email)) {
     throw new Error("Enter a valid email address.");
   }
 
@@ -115,6 +113,7 @@ export const buildPreorderRequest = async (body = {}) => {
       )
     : null;
 
+  const seenSkus = new Set();
   const items = requestItems.map((item) => {
     const allowedItem = allowedItemsBySku?.get(item.sku);
     const catalogItem = skuMap.get(item.sku);
@@ -127,8 +126,16 @@ export const buildPreorderRequest = async (body = {}) => {
       throw new Error(`SKU ${item.sku} is not currently available`);
     }
 
-    if (item.quantity > MAX_PER_ORDER_LIMIT) {
-      throw new Error(`SKU ${item.sku} maximum quantity per preorder is ${MAX_PER_ORDER_LIMIT}`);
+    if (seenSkus.has(item.sku)) {
+      throw new Error(`SKU ${item.sku} must appear only once per order.`);
+    }
+    seenSkus.add(item.sku);
+    if (catalogItem.inventoryOnly) {
+      throw new Error(`SKU ${item.sku} is limited to available stock. Please order it through the shop.`);
+    }
+    const maximum = getSkuMaximumOrderQuantity(catalogItem);
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > maximum) {
+      throw new Error(`SKU ${item.sku} maximum quantity per preorder is ${maximum}`);
     }
 
     const unitPrice = Math.max(0, Number(catalogItem.unitPrice ?? item.unitPrice ?? 0));

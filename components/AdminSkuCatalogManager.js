@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatInventoryBatchCode } from "@/libs/inventory-batch-codes";
+import { DEFAULT_SKU_MAX_ORDER_QUANTITY, MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
+import { getDateKeyInIndia } from "@/libs/subscription-schedule";
 
 const createEmptySkuForm = () => ({
   id: "",
@@ -11,6 +13,7 @@ const createEmptySkuForm = () => ({
   category: "other",
   imageUrl: "",
   shortDescription: "",
+  ingredientsLabel: "",
   benefits: "",
   leadTimeDays: 0,
   displayOrder: 0,
@@ -22,6 +25,8 @@ const createEmptySkuForm = () => ({
   isSeasonal: false,
   recurringCutoffDate: "",
   inventoryTrackingEnabled: false,
+  inventoryOnly: false,
+  maximumOrderQuantity: "",
   inventoryOnHand: 0,
   inventoryReserved: 0,
   inventoryBatchPrefix: "",
@@ -48,6 +53,7 @@ const hydrateSkuForm = (skuItem = {}) => ({
   category: skuItem.category || "other",
   imageUrl: skuItem.imageUrl || "",
   shortDescription: skuItem.shortDescription || "",
+  ingredientsLabel: skuItem.ingredientsLabel || "",
   benefits: skuItem.benefits || "",
   leadTimeDays: Number(skuItem.leadTimeDays || 0),
   displayOrder: Number(skuItem.displayOrder || 0),
@@ -59,6 +65,8 @@ const hydrateSkuForm = (skuItem = {}) => ({
   isSeasonal: skuItem.isSeasonal === true || skuItem.skuType === "seasonal",
   recurringCutoffDate: String(skuItem.recurringCutoffDate || "").trim(),
   inventoryTrackingEnabled: skuItem.inventoryTrackingEnabled === true,
+  inventoryOnly: skuItem.inventoryOnly === true,
+  maximumOrderQuantity: skuItem.maximumOrderQuantity ?? "",
   inventoryOnHand: Number(skuItem.inventoryOnHand || 0),
   inventoryReserved: Number(skuItem.inventoryReserved || 0),
   inventoryBatchPrefix: String(skuItem.inventoryBatchPrefix || ""),
@@ -95,6 +103,9 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
   });
   const [inventoryBatchCode, setInventoryBatchCode] = useState("");
   const [inventoryBatchQuantity, setInventoryBatchQuantity] = useState("");
+  const [inventoryProductionDate, setInventoryProductionDate] = useState("");
+  const [verifiedBatchDates, setVerifiedBatchDates] = useState({});
+  const [batchExistingStock, setBatchExistingStock] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const editorRef = useRef(null);
@@ -191,6 +202,9 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryBatchSummary({ batchedOnHand: 0, legacyUnbatchedOnHand: 0 });
     setInventoryBatchCode("");
     setInventoryBatchQuantity("");
+    setInventoryProductionDate("");
+    setBatchExistingStock(false);
+    setVerifiedBatchDates({});
     setInventoryNote("");
     setInventoryCorrectionNote("");
 
@@ -206,6 +220,9 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryBatchSummary({ batchedOnHand: 0, legacyUnbatchedOnHand: 0 });
     setInventoryBatchCode("");
     setInventoryBatchQuantity("");
+    setInventoryProductionDate("");
+    setBatchExistingStock(false);
+    setVerifiedBatchDates({});
     setInventoryNote("");
     setInventoryCorrectionNote("");
     window.requestAnimationFrame(() => {
@@ -213,7 +230,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     });
   };
 
-  const updateInventory = async (action) => {
+  const updateInventory = async (action, batch) => {
     if (!skuForm.id || isSavingInventory) return;
 
     if (
@@ -236,7 +253,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         body: JSON.stringify({
           action,
           onHand: Number(inventoryOnHandInput || 0),
-          batchCode: inventoryBatchCode,
+          batchCode: batch?.batchCode || inventoryBatchCode,
+          productionDate: batch ? verifiedBatchDates[batch.id] : inventoryProductionDate,
           quantity: Number(inventoryBatchQuantity || 0),
           note: action === "set_on_hand" ? inventoryCorrectionNote : inventoryNote,
         }),
@@ -263,9 +281,11 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       if (action === "set_on_hand") {
         setInventoryCorrectionNote("");
       }
-      if (action === "add_batch") {
+      if (["add_batch", "batch_existing_stock"].includes(action)) {
         setInventoryBatchCode("");
         setInventoryBatchQuantity("");
+        setInventoryProductionDate("");
+        setBatchExistingStock(false);
       }
       setMessage(
         action === "disable"
@@ -274,7 +294,11 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
             ? "Inventory tracking enabled."
             : action === "add_batch"
               ? "Batch added to inventory."
-              : "On-hand inventory updated."
+              : action === "batch_existing_stock"
+                ? "Existing stock recorded as a dated batch."
+                : action === "date_batch"
+                  ? "Production date verified."
+                  : action.endsWith("_inventory_only") ? "Order stock limit updated." : "On-hand inventory updated."
       );
     } catch (inventoryError) {
       setError(inventoryError.message || "Could not update inventory.");
@@ -558,6 +582,20 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                 />
                 <span className="label-text">Seasonal item</span>
               </label>
+              <label className="form-control w-full">
+                <span className="label label-text">Maximum quantity per order for this SKU</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={MAX_SKU_ORDER_QUANTITY}
+                  step="1"
+                  placeholder={String(DEFAULT_SKU_MAX_ORDER_QUANTITY)}
+                  className="input input-bordered"
+                  value={skuForm.maximumOrderQuantity}
+                  onChange={(event) => setSkuForm((current) => ({ ...current, maximumOrderQuantity: event.target.value }))}
+                />
+                <span className="label label-text-alt">Leave blank to use the default of {DEFAULT_SKU_MAX_ORDER_QUANTITY}.</span>
+              </label>
 
               {skuForm.isSeasonal && (
                 <label className="form-control w-full md:col-span-2">
@@ -594,7 +632,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   <div>
                     <div className="font-semibold">Inventory</div>
                     <div className="mt-1 text-xs opacity-70">
-                      Track finite stock for this SKU. Made-to-order products remain unlimited.
+                      Track batches and production dates. Only verified stock up to 10 days old is available.
                     </div>
                   </div>
                   <label className="label cursor-pointer gap-3 py-0">
@@ -622,6 +660,18 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                 {skuForm.id && (
                   <>
                     {skuForm.inventoryTrackingEnabled && (
+                      <label className="label mt-3 cursor-pointer justify-start gap-3">
+                        <input
+                          type="checkbox"
+                          className="toggle toggle-sm toggle-primary"
+                          checked={skuForm.inventoryOnly}
+                          disabled={isSavingInventory}
+                          onChange={(event) => updateInventory(event.target.checked ? "enable_inventory_only" : "disable_inventory_only")}
+                        />
+                        <span className="label-text">Inventory only. Limit orders to stock and exclude this SKU from subscriptions.</span>
+                      </label>
+                    )}
+                    {skuForm.inventoryTrackingEnabled && (
                       <div className="mt-4 grid gap-3 sm:grid-cols-4">
                         <div className="rounded-xl bg-base-200 p-3">
                           <div className="text-xs uppercase tracking-[0.14em] opacity-60">On hand</div>
@@ -632,7 +682,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                           <div className="mt-1 text-xl font-semibold">{skuForm.inventoryReserved}</div>
                         </div>
                         <div className="rounded-xl bg-base-200 p-3">
-                          <div className="text-xs uppercase tracking-[0.14em] opacity-60">Available</div>
+                          <div className="text-xs uppercase tracking-[0.14em] opacity-60">Eligible stock available</div>
                           <div className="mt-1 text-xl font-semibold">{skuForm.inventoryAvailable ?? 0}</div>
                         </div>
                         <div className={`rounded-xl p-3 ${skuForm.inventoryShortfall > 0 ? "bg-error/15" : "bg-base-200"}`}>
@@ -647,7 +697,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         <div className="mt-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
                           {inventoryBatchSummary.legacyUnbatchedOnHand} existing unit
                           {inventoryBatchSummary.legacyUnbatchedOnHand === 1 ? " is" : "s are"}{" "}
-                          legacy unbatched stock. It will be consumed before the recorded batches.
+                          unbatched stock and unavailable to order. Use the form below to record a batch once its production date is verified.
                         </div>
                       )}
 
@@ -661,7 +711,18 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                               ? ` This SKU uses the ${skuForm.inventoryBatchPrefix} prefix.`
                               : " The first batch sets this SKU’s four-character prefix."}
                           </div>
-                          <div className="mt-3 grid gap-3 md:grid-cols-[210px_120px_minmax(0,1fr)_auto] md:items-end">
+                          {inventoryBatchSummary.legacyUnbatchedOnHand > 0 && (
+                            <label className="label mt-2 cursor-pointer justify-start gap-3">
+                              <input
+                                type="checkbox"
+                                className="checkbox checkbox-sm"
+                                checked={batchExistingStock}
+                                onChange={(event) => setBatchExistingStock(event.target.checked)}
+                              />
+                              <span className="label-text">Record existing unbatched stock without increasing on-hand quantity</span>
+                            </label>
+                          )}
+                          <div className="mt-3 grid gap-3 sm:grid-cols-2 md:items-end">
                             <label className="form-control">
                               <div className="label py-1">
                                 <span className="label-text">Batch number</span>
@@ -679,6 +740,17 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                     formatInventoryBatchCode(event.target.value)
                                   )
                                 }
+                              />
+                            </label>
+                            <label className="form-control">
+                              <span className="label label-text">Production date</span>
+                              <input
+                                type="date"
+                                max={getDateKeyInIndia()}
+                                aria-required="true"
+                                value={inventoryProductionDate}
+                                className="input input-bordered"
+                                onChange={(event) => setInventoryProductionDate(event.target.value)}
                               />
                             </label>
                             <label className="form-control">
@@ -714,11 +786,12 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                               disabled={
                                 isSavingInventory ||
                                 !inventoryBatchCode ||
+                                !inventoryProductionDate ||
                                 Number(inventoryBatchQuantity || 0) < 1
                               }
-                              onClick={() => updateInventory("add_batch")}
+                              onClick={() => updateInventory(batchExistingStock ? "batch_existing_stock" : "add_batch")}
                             >
-                              {isSavingInventory ? "Saving..." : "Add batch"}
+                              {isSavingInventory ? "Saving..." : batchExistingStock ? "Record existing batch" : "Add batch"}
                             </button>
                           </div>
                         </div>
@@ -792,6 +865,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 <th>Received</th>
                                 <th>Remaining</th>
                                 <th>Added</th>
+                                <th>Production date</th>
                                 <th>Note</th>
                               </tr>
                             </thead>
@@ -804,6 +878,26 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                   <td>{batch.quantityReceived}</td>
                                   <td>{batch.quantityRemaining}</td>
                                   <td>{new Date(batch.createdAt).toLocaleString("en-IN")}</td>
+                                  <td>
+                                    {batch.productionDate ? (
+                                      <span>{batch.productionDate}{!batch.ageEligible && " · Outside cutoff"}</span>
+                                    ) : (
+                                      <div className="flex items-center gap-2">
+                                        <input
+                                          aria-label={`Production date for ${batch.displayBatchCode}`}
+                                          type="date"
+                                          max={getDateKeyInIndia()}
+                                          className="input input-bordered input-xs"
+                                          value={verifiedBatchDates[batch.id] || ""}
+                                          onChange={(event) => setVerifiedBatchDates((current) => ({ ...current, [batch.id]: event.target.value }))}
+                                        />
+                                        <button type="button" className="btn btn-xs" disabled={isSavingInventory || !verifiedBatchDates[batch.id]}
+                                          onClick={() => updateInventory("date_batch", batch)}>
+                                          Verify date
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
                                   <td>{batch.note || "-"}</td>
                                 </tr>
                               ))}
@@ -1027,6 +1121,17 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                     Used on the website product showcase. Keep it skimmable.
                   </span>
                 </div>
+              </label>
+              <label className="form-control w-full md:col-span-2">
+                <div className="label"><span className="label-text">Public ingredients</span></div>
+                <textarea
+                  className="textarea textarea-bordered"
+                  rows={3}
+                  value={skuForm.ingredientsLabel}
+                  maxLength={1000}
+                  onChange={(event) => setSkuForm((current) => ({ ...current, ingredientsLabel: event.target.value }))}
+                />
+                <span className="label label-text-alt">Enter the published ingredient list customers should see, including allergens where applicable.</span>
               </label>
               <label className="form-control w-full md:col-span-2">
                 <div className="label"><span className="label-text">What it does / benefits</span></div>

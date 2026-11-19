@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import toJSON from "./plugins/toJSON";
-import { MAX_TOTAL_QTY } from "@/libs/order-quantity";
+import { MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 
 const subscriptionComboItemSchema = mongoose.Schema(
   {
@@ -13,17 +13,13 @@ const subscriptionComboItemSchema = mongoose.Schema(
     quantity: {
       type: Number,
       min: 1,
-      max: 10,
+      max: MAX_SKU_ORDER_QUANTITY,
+      validate: Number.isInteger,
       required: true,
     },
   },
   { _id: false }
 );
-
-const totalQuantityValidator = (items = []) =>
-  Array.isArray(items) &&
-  items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) >= 4 &&
-  items.reduce((sum, item) => sum + Number(item?.quantity || 0), 0) <= MAX_TOTAL_QTY;
 
 const subscriptionComboSchema = mongoose.Schema(
   {
@@ -54,8 +50,8 @@ const subscriptionComboSchema = mongoose.Schema(
       type: [subscriptionComboItemSchema],
       default: [],
       validate: {
-        validator: totalQuantityValidator,
-        message: `Subscription combos must contain between 4 and ${MAX_TOTAL_QTY} bottles.`,
+        validator: (items) => Array.isArray(items) && items.length >= 1 && items.length <= 12,
+        message: "Add between 1 and 12 distinct SKUs to the combo.",
       },
     },
   },

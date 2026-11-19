@@ -1,5 +1,6 @@
 import { isCollatoKnowledgeConfigured, queryCollatoKnowledge } from "@/libs/collato-knowledge";
 import { listCustomersFromOrders } from "@/libs/customer-nudges";
+import { DEFAULT_SKU_MAX_ORDER_QUANTITY, MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import AssistantEntry from "@/models/AssistantEntry";
@@ -155,7 +156,7 @@ const answerSchema = {
               required: ["sku", "quantity"],
               properties: {
                 sku: { type: "string" },
-                quantity: { type: "integer", minimum: 1, maximum: 10 },
+                quantity: { type: "integer", minimum: 1, maximum: MAX_SKU_ORDER_QUANTITY },
               },
             },
           },
@@ -182,16 +183,19 @@ const normalizeProposedActions = (actions = []) =>
           : "";
       const items = (Array.isArray(action.items) ? action.items : []).slice(0, 12).flatMap((item) => {
         const sku = String(item?.sku || "").trim().toUpperCase();
-        const quantity = Math.round(Number(item?.quantity || 0));
-        return sku && quantity > 0 && quantity <= 10 ? [{ sku, quantity }] : [];
+        const quantity = Number(item?.quantity);
+        return sku && Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= MAX_SKU_ORDER_QUANTITY
+          ? [{ sku, quantity }]
+          : [];
       });
       const customerName = String(action.customerName || "").trim();
       const phone = String(action.phone || "").trim();
+      const email = String(action.email || "").trim().toLowerCase();
       const address = String(action.address || "").trim();
       const deliveryDate = String(action.deliveryDate || "").trim();
       if (
         !customerName ||
-        (orderKind === "manual" && (!phone || !address)) ||
+        (orderKind === "manual" && (!phone || !email || !address)) ||
         !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
         !paymentHandling ||
         !items.length
@@ -206,7 +210,7 @@ const normalizeProposedActions = (actions = []) =>
         orderKind,
         customerName,
         phone,
-        email: String(action.email || "").trim().toLowerCase(),
+        email,
         address,
         deliveryDate,
         paymentHandling,
@@ -375,12 +379,12 @@ async function getLocalKnowledge(question = "") {
     OrderPlan.find().sort({ createdAt: -1 }).limit(25).select("-_id name orderNumber mode cadence status adminOrderKind firstDeliveryDate nextDeliveryDate currency items totalQuantity total createdAt").lean(),
     Subscription.find().sort({ createdAt: -1 }).limit(20).select("-_id name cadence durationWeeks status firstDeliveryDate nextDeliveryDate currency items totalQuantity total createdAt").lean(),
     Invoice.find().sort({ createdAt: -1 }).limit(25).select("-_id invoiceNumber customer.name currency items subtotal total grandTotal createdAt").lean(),
-    Sku.find().sort({ displayOrder: 1, name: 1 }).limit(100).select("-_id sku name category packLabel unitPrice leadTimeDays status skuType recurringCutoffDate").lean(),
+    Sku.find().sort({ displayOrder: 1, name: 1 }).limit(100).select("-_id sku name category packLabel unitPrice leadTimeDays status skuType recurringCutoffDate maximumOrderQuantity inventoryOnly").lean(),
     RecipeFormula.find().sort({ updatedAt: -1 }).limit(50).select("-_id sku skuName baseYieldLitres ingredients.name ingredients.quantity ingredients.unit status version updatedAt").lean(),
     listCustomersFromOrders(),
     Preorder.find({ orderNumber: targetQuery }).limit(10).select("-_id customerName orderNumber status fulfillmentMethod deliveryDate currency items totalQuantity total createdAt").lean(),
     OrderPlan.find({ orderNumber: targetQuery }).limit(10).select("-_id name orderNumber mode cadence status adminOrderKind firstDeliveryDate nextDeliveryDate currency items totalQuantity total createdAt").lean(),
-    Sku.find({ sku: targetQuery }).limit(10).select("-_id sku name category packLabel unitPrice status skuType").lean(),
+    Sku.find({ sku: targetQuery }).limit(10).select("-_id sku name category packLabel unitPrice status skuType maximumOrderQuantity inventoryOnly").lean(),
     getCompleteAdminBusinessData(),
   ]);
 
@@ -520,7 +524,7 @@ Use only the supplied conversation and operational context for business-specific
 Interpret requests like a practical human operations teammate. Understand ordinary wording, harmless grammatical variation, common synonyms, and minor customer-name spelling mistakes. Do not make the administrator use database terminology. The likelyCustomerMatches field contains conservative, server-computed typo-tolerant candidates. When it contains one plausible order for the name in the request, or several entries that all identify the same orderNumber, use that exact order. Ask for clarification only when two or more distinct orders remain genuinely plausible.
 When the administrator explicitly asks for a supported database change and the current context uniquely identifies the target, return one action proposal per requested mutation. Supported actions are: update a preorder status using its exact orderNumber; update an order-plan status using its exact orderNumber; activate or archive a SKU using its exact SKU code; create a one-time manual or sample order. If the administrator identifies an order by customer name and exactly one current or likely record matches, resolve it to that record's exact orderNumber and propose the action. If multiple distinct orders match, ask which order number they mean.
 For status changes, copy the record's current status into expectedStatus and leave all order-creation-only fields empty with items as an empty array. The allowed requested statuses come from this action contract, not from the set of statuses currently represented by records in the snapshot. "Shipped" and "delivered" are valid requested statuses for both update_preorder_status and update_order_plan_status even when no current record already has that status. "Delivered" is the administrator-facing term; the database stores a completed delivery as fulfilled. Valid preorder targets are confirmed, shipped, delivered, and cancelled. Valid order-plan targets are confirmed, shipped, delivered, cancelled, active, and paused; the executor will enforce mode and payment transition rules.
-For create_manual_order, use expectedStatus "not_created", requestedStatus "create", and require: orderKind manual or sample, recipient/customer name, delivery date in YYYY-MM-DD, at least one exact active SKU with quantity, and paymentHandling. A manual order additionally requires a valid phone and delivery address. A sample always uses never_collect and may leave phone, email, and address empty when it is only being recorded internally. A manual order must explicitly use mark_paid, collect_later, or never_collect. Email may be empty. Do not infer missing required details—ask a concise clarification instead. The action does not send customer notifications.
+For create_manual_order, use expectedStatus "not_created", requestedStatus "create", and require orderKind manual or sample, recipient/customer name, delivery date in YYYY-MM-DD, at least one exact active SKU with quantity, and paymentHandling. Respect each SKU's maximumOrderQuantity (${DEFAULT_SKU_MAX_ORDER_QUANTITY} when unset). A manual order additionally requires a valid phone, email, and delivery address. A sample always uses never_collect and may leave phone, email, and address empty when recorded internally. A manual order must explicitly use mark_paid, collect_later, or never_collect. Ask a concise clarification for missing required details. The action does not send customer notifications.
 Never invent business data or act when multiple distinct records are genuinely plausible. A minor typo, colloquial status name, or obvious synonym is not ambiguity when the supplied context identifies one clear record. Ask a concise clarifying question only when a required detail is missing or the choice could materially affect different records. Do not reject an explicitly allowed requested status merely because it does not occur elsewhere in the snapshot.
 An action proposal is not execution. Tell the administrator to review and confirm the action card. Never say a change has happened until a later system result says it completed.
 Use Markdown for concise explanatory prose and choose rich rendering when it makes the answer faster to understand. Available renderers are: tables; bar, line, area, pie, and donut charts; metric cards; status panels; progress panels; timelines; side-by-side comparisons; geographic maps; and database action cards. Use tables for detailed records, metrics for headline numbers, status for operational health, progress for explicit percentages, timelines for dated sequences, comparison for alternatives or period-over-period values, and charts only for explicit numeric data. Do not duplicate the same information across prose and visuals. Chart series lengths must match labels. Pie and donut charts must have exactly one series. For widgets, fill every item field; use an empty detail, neutral status, and progress 0 when those fields do not apply. When the administrator asks to map, plot, locate, or show geographic business data, create a map containing the relevant exact addresses from the database. Use one marker per relevant customer or operational location, label it clearly, and never invent an address or coordinates. The application will geocode the supplied addresses with Google Maps. This is an authenticated admin workspace: all supplied business data may be read, combined, analysed, and shown when the administrator requests it, including customer contacts and addresses, orders, payments, invoices, production data, inventory, recipes, settings, discounts, and operational history. The customerDirectory is the complete deduplicated customer contact list derived from orders; when asked for all customers or contact details, use it and do not claim those fields are unavailable. Infrastructure secrets, authentication/session data, and internal database IDs are intentionally absent and must never be requested or invented.

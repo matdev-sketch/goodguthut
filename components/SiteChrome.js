@@ -9,7 +9,6 @@ import config from "@/config";
 import logo from "@/app/logo.jpg";
 
 const isAdminPath = (pathname = "") => pathname.startsWith("/admin");
-const SUBSCRIPTION_HREF = "/#subscription-checkout";
 const SUPPORT_PHONE_WHATSAPP = "919916331569";
 const whatsappHref = `https://wa.me/${SUPPORT_PHONE_WHATSAPP}?text=${encodeURIComponent(
   "Hi Good Gut Hut, I would like to know more about your ferments."
@@ -17,6 +16,7 @@ const whatsappHref = `https://wa.me/${SUPPORT_PHONE_WHATSAPP}?text=${encodeURICo
 
 const publicLinks = [
   { href: "/#products", label: "Shop ferments" },
+  { href: "/subscriptions", label: "Subscriptions" },
   { href: "/#how-it-works", label: "How it works" },
   { href: "/track-order", label: "Track order" },
 ];
@@ -29,20 +29,6 @@ export default function SiteChrome({ children }) {
   const showAdminLink = Boolean(session?.user?.isAdmin);
   const showLogout = status === "authenticated";
   const closeMenu = () => setIsMenuOpen(false);
-  const handleSubscriptionClick = (event) => {
-    closeMenu();
-
-    if (pathname !== "/") return;
-
-    const checkout = document.getElementById("subscription-checkout");
-    if (!checkout) return;
-
-    event.preventDefault();
-    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== SUBSCRIPTION_HREF) {
-      window.history.pushState(null, "", SUBSCRIPTION_HREF);
-    }
-    window.requestAnimationFrame(() => checkout.scrollIntoView({ behavior: "smooth", block: "start" }));
-  };
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -81,11 +67,7 @@ export default function SiteChrome({ children }) {
           </div>
 
           <nav className="hidden flex-1 items-center justify-center gap-6 text-sm font-semibold text-[#40584c] xl:flex" aria-label="Main navigation">
-            {publicLinks.map((link) => link.href === SUBSCRIPTION_HREF ? (
-              <a key={link.href} href={link.href} className="inline-flex min-h-11 items-center whitespace-nowrap transition hover:text-primary" onClick={handleSubscriptionClick}>
-                {link.label}
-              </a>
-            ) : (
+            {publicLinks.map((link) => (
               <Link key={link.href} href={link.href} className="inline-flex min-h-11 items-center whitespace-nowrap transition hover:text-primary">
                 {link.label}
               </Link>
@@ -141,11 +123,7 @@ export default function SiteChrome({ children }) {
         {isMenuOpen && (
           <div id="mobile-site-menu" className="max-h-[calc(100dvh-69px)] overflow-y-auto overscroll-contain border-t border-[#ddcfb6] bg-[#fffdf8] px-4 py-3 xl:hidden">
             <nav className="mx-auto flex max-w-6xl flex-col gap-1 text-base font-semibold text-[#40584c]" aria-label="Mobile navigation">
-              {publicLinks.map((link) => link.href === SUBSCRIPTION_HREF ? (
-                <a key={link.href} href={link.href} className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={handleSubscriptionClick}>
-                  {link.label}
-                </a>
-              ) : (
+              {publicLinks.map((link) => (
                 <Link key={link.href} href={link.href} className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
                   {link.label}
                 </Link>

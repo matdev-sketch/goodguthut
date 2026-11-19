@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import connectMongo from "@/libs/mongoose";
 import Preorder from "@/models/Preorder";
 import OrderPlan from "@/models/OrderPlan";
+import Invoice from "@/models/Invoice";
+import { getInvoiceDocumentLabel, invoicePdfResponse } from "@/libs/invoice-pdf";
 import {
   enforceBrowserOrigin,
   jsonError,
@@ -82,7 +84,36 @@ export async function POST(req) {
     );
   }
 
+  const invoiceSource = {
+    "source.type": tracked.recordType,
+    "source.id": String(tracked.order.id || tracked.order._id),
+    deliveredAt: { $type: "date" },
+  };
+  const invoiceNumber = String(body.invoiceNumber || "").trim();
+  if (invoiceNumber) {
+    if (!/^[A-Za-z0-9/-]{1,40}$/.test(invoiceNumber)) {
+      return jsonError("Invoice not found for this order.", 404);
+    }
+    const invoice = await Invoice.findOne({ ...invoiceSource, invoiceNumber }).lean();
+    if (!invoice) return jsonError("Invoice not found for this order.", 404);
+    return invoicePdfResponse(invoice);
+  }
+
+  const invoices = await Invoice.find(invoiceSource)
+    .sort({ deliveredAt: -1 })
+    .limit(50)
+    .select("invoiceNumber deliveredAt seller.gstin seller.address taxSummary.gstTreatment")
+    .lean();
   return NextResponse.json({
-    order: serializeTrackedOrder(tracked),
+    order: {
+      ...serializeTrackedOrder(tracked),
+      invoices: invoices.map((invoice) => ({
+        invoiceNumber: invoice.invoiceNumber,
+        label: getInvoiceDocumentLabel(invoice),
+        deliveredAt: invoice.deliveredAt,
+      })),
+    },
+  }, {
+    headers: { "Cache-Control": "private, no-store" },
   });
 }

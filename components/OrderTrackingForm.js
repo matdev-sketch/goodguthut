@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { formatShipmentArrival } from "@/libs/shipment-eta";
 
 const formatDate = (value = "") => {
   if (!value) {
@@ -35,6 +36,8 @@ export default function OrderTrackingForm() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const [trackedOrder, setTrackedOrder] = useState(null);
+  const [trackedContact, setTrackedContact] = useState("");
+  const [downloading, setDownloading] = useState("");
 
   const itemSummary = useMemo(() => {
     if (!trackedOrder?.items?.length) {
@@ -65,10 +68,34 @@ export default function OrderTrackingForm() {
       }
 
       setTrackedOrder(data.order || null);
+      setTrackedContact(contact);
     } catch (lookupError) {
       setError(lookupError.message || "Could not find that order.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const downloadInvoice = async (invoiceNumber) => {
+    setError("");
+    setDownloading(invoiceNumber);
+    try {
+      const response = await fetch("/api/order-tracking", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderNumber: trackedOrder.orderNumber, contact: trackedContact, invoiceNumber }),
+      });
+      if (!response.ok) throw new Error("Could not download that invoice. Please try again.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${invoiceNumber.replace(/[^a-z\d-]/gi, "-")}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (downloadError) {
+      setError(downloadError.message);
+    } finally {
+      setDownloading("");
     }
   };
 
@@ -177,7 +204,7 @@ export default function OrderTrackingForm() {
               {trackedOrder.estimatedArrivalAt && (
                 <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
                   <span>Estimated arrival</span>
-                  <strong className="min-w-0 sm:text-right">{formatDate(trackedOrder.estimatedArrivalAt)}</strong>
+                  <strong className="min-w-0 sm:text-right">{formatShipmentArrival(trackedOrder.estimatedArrivalAt)} IST</strong>
                 </div>
               )}
               <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-4">
@@ -190,6 +217,27 @@ export default function OrderTrackingForm() {
                   {trackedOrder.currency} {Number(trackedOrder.total || 0).toFixed(2)}
                 </strong>
               </div>
+              {trackedOrder.invoices?.length > 0 && (
+                <div className="border-t border-[#ddcfb6] pt-3">
+                  <h3 className="font-bold">Delivery invoices</h3>
+                  <ul className="mt-2 flex flex-col items-start gap-2">
+                    {trackedOrder.invoices.map((invoice) => (
+                      <li key={invoice.invoiceNumber}>
+                        <button
+                          className="btn btn-sm btn-outline"
+                          type="button"
+                          disabled={Boolean(downloading)}
+                          onClick={() => downloadInvoice(invoice.invoiceNumber)}
+                        >
+                          {downloading === invoice.invoiceNumber
+                            ? "Downloading…"
+                            : `Download ${invoice.label} ${invoice.invoiceNumber} (PDF)`}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {trackedOrder.trackingLink && (
                 <a
                   className="btn btn-sm btn-primary min-h-11 w-full sm:w-auto"

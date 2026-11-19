@@ -8,10 +8,23 @@ import {
   sendPreorderShippedEmail,
 } from "@/libs/shipment-notifications";
 import { createAndSendPreorderInvoice } from "@/libs/invoices";
+import { assertOrderInventoryCanFulfill } from "@/libs/inventory";
+import { getEstimatedArrivalAt } from "@/libs/shipment-eta";
 import {
   removeCollatoKnowledgeDocument,
   syncCollatoKnowledgeDocument,
 } from "@/libs/collato-knowledge";
+
+async function verifyProductionDate(preorder, body, date, isDispatch = false) {
+  if (preorder.status === "fulfilled" && !isDispatch) return;
+  const alreadyShipped = !isDispatch && preorder.shipment?.shippedAt;
+  const oldestProductionDate = await assertOrderInventoryCanFulfill(
+    preorder,
+    alreadyShipped || date,
+    (alreadyShipped && preorder.shipment.oldestProductionDate) || body.oldestProductionDate
+  );
+  preorder.set("shipment.oldestProductionDate", oldestProductionDate);
+}
 
 export async function PATCH(req, { params }) {
   const { session, isAdmin } = await getAdminSessionState();
@@ -39,10 +52,11 @@ export async function PATCH(req, { params }) {
 
       const trackingLink = (body.trackingLink || "").trim();
       const shippedAt = new Date();
+      await verifyProductionDate(preorder, body, shippedAt, true);
       const estimatedArrivalAt =
         preorder.fulfillmentMethod === "pickup" || trackingLink
           ? null
-          : new Date(shippedAt.getTime() + 60 * 60 * 1000);
+          : getEstimatedArrivalAt(shippedAt);
 
       preorder.set("shipment", {
         ...(preorder.shipment?.toObject?.() || preorder.shipment || {}),
@@ -67,7 +81,6 @@ export async function PATCH(req, { params }) {
         }
       }
 
-      const notificationScaffold = await preparePreorderShippedNotifications({ preorder });
       let emailDelivery = { status: "manual" };
 
       if (body.sendEmail === false) {
@@ -83,6 +96,7 @@ export async function PATCH(req, { params }) {
           };
         }
       }
+      const notificationScaffold = await preparePreorderShippedNotifications({ preorder });
       await syncCollatoKnowledgeDocument({
         sourceType: "preorder",
         id: preorder.id,
@@ -109,6 +123,13 @@ export async function PATCH(req, { params }) {
         return NextResponse.json({ error: "Preorder not found." }, { status: 404 });
       }
 
+      if (nextStatus === "shipped") {
+        const shippedAt = preorder.shipment?.shippedAt || new Date();
+        await verifyProductionDate(preorder, body, shippedAt);
+        preorder.set("shipment.shippedAt", shippedAt);
+      } else if (nextStatus === "fulfilled") {
+        await verifyProductionDate(preorder, body, new Date());
+      }
       preorder.status = nextStatus;
 
       if (nextStatus !== "fulfilled") {
@@ -180,6 +201,7 @@ export async function PATCH(req, { params }) {
       return NextResponse.json({ error: "Preorder not found." }, { status: 404 });
     }
 
+    await verifyProductionDate(preorder, body, new Date());
     preorder.deliveredAt = deliveredAt;
     preorder.status = "fulfilled";
     await preorder.save();
@@ -222,6 +244,9 @@ export async function PATCH(req, { params }) {
       },
     });
   } catch (e) {
+    if (e.code === "ORDER_PRODUCTION_DATE_REQUIRED") {
+      return NextResponse.json({ error: e.message }, { status: 409 });
+    }
     console.error(e);
     return NextResponse.json({ error: e.message }, { status: 500 });
   }
