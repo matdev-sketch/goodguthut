@@ -63,6 +63,7 @@ export async function PATCH(req, { params }) {
       skuId: params.id,
       action,
       onHand: body?.onHand,
+      batchId: body?.batchId,
       batchCode: body?.batchCode,
       productionDate: body?.productionDate,
       quantity: body?.quantity,
@@ -96,9 +97,12 @@ export async function PATCH(req, { params }) {
       "BATCH_PREFIX_MISMATCH",
       "DUPLICATE_BATCH_CODE",
       "BATCH_REQUIRED_FOR_INCREASE",
+      "BATCH_ALREADY_USED",
+      "BATCH_STOCK_RESERVED",
+      "INVENTORY_STATE_CONFLICT",
     ].includes(error.code)
       ? 409
-      : 400;
+      : error.code === "BATCH_NOT_FOUND" ? 404 : 400;
     return NextResponse.json(
       { error: error.message || "Could not update inventory." },
       { status }

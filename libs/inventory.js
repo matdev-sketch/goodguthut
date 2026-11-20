@@ -257,7 +257,8 @@ const mergeCommittedBatchAllocations = (item, allocations = []) => {
   for (const allocation of allocations) {
     const batchCode = String(allocation?.batchCode || "");
     const existing = item.committedBatches.find(
-      (entry) => String(entry.batchCode || "") === batchCode
+      (entry) => String(entry.batch || "") === String(allocation?.batch || "") &&
+        String(entry.batchCode || "") === batchCode
     );
     if (existing) {
       existing.quantity = integer(existing.quantity) + integer(allocation.quantity);
@@ -1108,10 +1109,106 @@ export const replaceManualOrderItems = async ({
     return orderPlan;
   });
 
+const isUnusedInventoryBatch = (batch) =>
+  integer(batch.quantityReceived) > 0 && batch.quantityReceived === batch.quantityRemaining;
+
+const renameInventoryBatch = async ({ batch, batchCode, sku, session, actor }) => {
+  const enteredCode = typeof batchCode === "string" ? batchCode.trim().toUpperCase() : "";
+  const parsed = parseInventoryBatchCode(enteredCode);
+  if (!parsed || (enteredCode !== parsed.canonical && enteredCode !== formatInventoryBatchCode(parsed.canonical))) {
+    throw new InventoryError("Enter a batch number in the format SSSS-YY-MM-NN.", "INVALID_BATCH_CODE");
+  }
+
+  if (parsed.canonical === batch.batchCode) return;
+  const previousCode = formatInventoryBatchCode(batch.batchCode);
+  Object.assign(batch, {
+    batchCode: parsed.canonical,
+    prefix: parsed.prefix,
+    year: parsed.year,
+    month: parsed.month,
+    sequence: parsed.sequence,
+  });
+  try {
+    await batch.save({ session });
+  } catch (error) {
+    if (error?.code === 11000) {
+      throw new InventoryError(`Batch ${formatInventoryBatchCode(batch.batchCode)} already exists.`, "DUPLICATE_BATCH_CODE");
+    }
+    throw error;
+  }
+  await writeMovement({
+    session, sku: sku.sku, type: "batch_renamed", skuAfter: sku, actor,
+    note: `Renamed batch ${previousCode} to ${formatInventoryBatchCode(batch.batchCode)}`,
+    batchAllocations: [{ batch: batch._id, batchCode: batch.batchCode, quantity: 0 }],
+  });
+};
+
+const ensureBatchDeletionPreservesReservations = async ({ sku, batch, nextOnHand, session }) => {
+  const reserved = integer(sku.inventoryReserved);
+  const reservationConflict = () => new InventoryError(
+    "Deleting this batch would leave too little stock for existing reservations.",
+    "BATCH_STOCK_RESERVED"
+  );
+  if (nextOnHand < reserved) throw reservationConflict();
+
+  const today = getDateKeyInIndia();
+  if (!reserved || !eligibleProductionDate(batch.productionDate, today)) return;
+
+  const orders = await OrderPlan.find({
+    "inventory.items": { $elemMatch: { sku: sku.sku, reservedQuantity: { $gt: 0 } } },
+  }).select("inventory.items nextDeliveryDate firstDeliveryDate startDate").session(session);
+  let lastAffectedDelivery = "";
+  let recordedHolds = 0;
+  for (const order of orders) {
+    const { fulfillmentDate } = inventoryDates(order);
+    recordedHolds += order.inventory.items.reduce((sum, item) =>
+      item.sku === sku.sku ? sum + integer(item.reservedQuantity) : sum, 0);
+    if (fulfillmentDate > lastAffectedDelivery && eligibleProductionDate(batch.productionDate, today, fulfillmentDate)) {
+      lastAffectedDelivery = fulfillmentDate;
+    }
+  }
+  if (recordedHolds !== reserved) {
+    throw new InventoryError("Inventory reservations do not match the SKU stock counter.", "INVENTORY_STATE_CONFLICT");
+  }
+
+  if (!lastAffectedDelivery) return;
+  // Checkout counts all SKU reservations at each delivery-date cutoff.
+  const totals = await getEligibleOnHandBySku([sku], { session, today, fulfillmentDate: lastAffectedDelivery });
+  const eligibleAfter = (totals.get(String(sku._id)) || 0) - batch.quantityRemaining;
+  if (eligibleAfter < reserved) throw reservationConflict();
+};
+
+const deleteInventoryBatch = async ({ sku, batch, session, actor }) => {
+  if (!isUnusedInventoryBatch(batch) || await OrderPlan.exists({
+    "inventory.items.committedBatches.batch": batch._id,
+  }).session(session)) {
+    throw new InventoryError("Only unused inventory batches can be deleted.", "BATCH_ALREADY_USED");
+  }
+
+  const quantity = batch.quantityRemaining;
+  const nextOnHand = integer(sku.inventoryOnHand) - quantity;
+  if (nextOnHand < 0) {
+    throw new InventoryError("Batch balances do not match on-hand inventory.", "INVENTORY_STATE_CONFLICT");
+  }
+  await ensureBatchDeletionPreservesReservations({ sku, batch, nextOnHand, session });
+
+  // Reservations and stock updates also write the SKU, so a concurrent change retries the transaction.
+  sku.inventoryOnHand = nextOnHand;
+  await sku.save({ session });
+  const { deletedCount } = await InventoryBatch.deleteOne({ _id: batch._id, sku: sku._id }, { session });
+  if (deletedCount !== 1) throw new InventoryError("Inventory batch not found.", "BATCH_NOT_FOUND");
+  await writeMovement({
+    session, sku: sku.sku, type: "batch_deleted", onHandDelta: -quantity, skuAfter: sku, actor,
+    note: `Deleted batch ${formatInventoryBatchCode(batch.batchCode)}`,
+    batchAllocations: [{ batch: batch._id, batchCode: batch.batchCode, quantity }],
+  });
+};
+
 export const updateSkuInventory = async ({
   skuId,
   action,
   onHand,
+  batchId,
   batchCode,
   productionDate,
   quantity,
@@ -1122,6 +1219,21 @@ export const updateSkuInventory = async ({
     const sku = await Sku.findById(skuId).session(session);
     if (!sku) {
       return null;
+    }
+
+    if (["rename_batch", "delete_batch"].includes(action)) {
+      if (typeof batchId !== "string" || !/^[a-f\d]{24}$/i.test(batchId)) {
+        throw new InventoryError("Select a valid inventory batch.", "INVALID_BATCH_ID");
+      }
+      const batch = await InventoryBatch.findOne({ _id: batchId, sku: sku._id }).session(session);
+      if (!batch) throw new InventoryError("Inventory batch not found.", "BATCH_NOT_FOUND");
+
+      if (action === "rename_batch") {
+        await renameInventoryBatch({ batch, batchCode, sku, session, actor });
+      } else {
+        await deleteInventoryBatch({ batch, sku, session, actor });
+      }
+      return sku;
     }
 
     if (action === "disable") {
@@ -1337,6 +1449,7 @@ export const listSkuInventoryBatches = async ({ skuId, limit = 100 }) => {
     ...(batch.toJSON?.() || batch.toObject?.() || batch),
     displayBatchCode: formatInventoryBatchCode(batch.batchCode),
     ageEligible: eligibleProductionDate(batch.productionDate, today),
+    canDelete: isUnusedInventoryBatch(batch),
   }));
 };
 

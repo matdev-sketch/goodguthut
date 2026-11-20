@@ -61,6 +61,18 @@ const SKU_INVENTORY_FIELDS = [
   "inventoryTrackingEnabled", "inventoryOnly", "inventoryOnHand", "inventoryReserved",
   "inventoryAvailable", "inventoryShortfall", "inventoryAvailability",
 ];
+const INVENTORY_SUCCESS_MESSAGES = {
+  disable: "Inventory tracking disabled.",
+  enable: "Inventory tracking enabled.",
+  add_batch: "Batch added to inventory.",
+  batch_existing_stock: "Existing stock recorded as a dated batch.",
+  date_batch: "Production date verified.",
+  rename_batch: "Batch number updated.",
+  delete_batch: "Batch deleted.",
+  enable_inventory_only: "Order stock limit updated.",
+  disable_inventory_only: "Order stock limit updated.",
+  set_on_hand: "On-hand inventory updated.",
+};
 const SAVE_TOAST_OPTIONS = {
   id: "sku-save",
   position: "top-center",
@@ -138,9 +150,13 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
   const [inventoryProductionDate, setInventoryProductionDate] = useState(() => getDateKeyInIndia());
   const [verifiedBatchDates, setVerifiedBatchDates] = useState({});
   const [batchExistingStock, setBatchExistingStock] = useState(false);
+  const [batchEdit, setBatchEdit] = useState(null);
+  const [batchActionError, setBatchActionError] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const editorRef = useRef(null);
+  const batchNumberInputRef = useRef(null);
+  const editingBatchId = batchEdit?.id;
   const skuSaveStatus = skuSaveStatuses[skuForm.id];
   const canChangeProduct = !isLoading && !isCreating && !isDeleting && !isSavingInventory && !isUploadingImage;
   const today = getDateKeyInIndia();
@@ -157,6 +173,10 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       ? inventoryProductionDate.slice(2, 7)
       : "";
   const batchCodePrefix = `${batchSymbol || "SKU"}-${batchYearMonth || "YY-MM"}-`;
+
+  useEffect(() => {
+    batchNumberInputRef.current?.focus();
+  }, [editingBatchId]);
 
   const replaceSkuForm = useCallback((nextSku) => {
     skuFormRef.current = nextSku;
@@ -360,6 +380,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryProductionDate(getDateKeyInIndia());
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
+    setBatchEdit(null);
+    setBatchActionError("");
     setInventoryNote("");
     setInventoryCorrectionNote("");
 
@@ -378,6 +400,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryProductionDate(getDateKeyInIndia());
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
+    setBatchEdit(null);
+    setBatchActionError("");
     setInventoryNote("");
     setInventoryCorrectionNote("");
     window.requestAnimationFrame(() => {
@@ -385,7 +409,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     });
   };
 
-  const updateInventory = async (action, batch) => {
+  const updateInventory = async (action, batch, nextBatchCode) => {
     if (!skuForm.id || isSavingInventory) return;
 
     if (
@@ -398,6 +422,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     }
 
     const isAddingBatch = action === "add_batch" || action === "batch_existing_stock";
+    const isManagingBatch = action === "rename_batch" || action === "delete_batch";
     if (isAddingBatch && isBatchSymbolPending) return;
     const enteredSequence = inventoryBatchSequence.trim();
     const batchCode = `${batchCodePrefix}${enteredSequence.padStart(2, "0")}`;
@@ -432,13 +457,18 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
 
     setError("");
     setMessage("");
+    setBatchActionError("");
     setIsSavingInventory(true);
 
     try {
       const response = await fetch(`/api/admin/skus/${skuForm.id}/inventory`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(isManagingBatch ? {
+          action,
+          batchId: batch.id,
+          batchCode: nextBatchCode,
+        } : {
           action,
           onHand,
           batchCode: batch?.batchCode || (isAddingBatch ? batchCode : ""),
@@ -466,7 +496,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       setInventoryBatchSummary(
         data.batchSummary || { batchedOnHand: 0, legacyUnbatchedOnHand: 0 }
       );
-      setInventoryNote("");
+      if (!isManagingBatch) setInventoryNote("");
+      if (action === "rename_batch") setBatchEdit(null);
       if (action === "set_on_hand") {
         setInventoryCorrectionNote("");
       }
@@ -477,24 +508,55 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         setBatchExistingStock(false);
       }
       toast(
-        action === "disable"
-          ? "Inventory tracking disabled."
-          : action === "enable"
-            ? "Inventory tracking enabled."
-            : action === "add_batch"
-              ? "Batch added to inventory."
-              : action === "batch_existing_stock"
-                ? "Existing stock recorded as a dated batch."
-                : action === "date_batch"
-                  ? "Production date verified."
-                  : action.endsWith("_inventory_only") ? "Order stock limit updated." : "On-hand inventory updated.",
+        INVENTORY_SUCCESS_MESSAGES[action],
         { ...SAVE_TOAST_OPTIONS, icon: "✓" }
       );
     } catch (inventoryError) {
-      setError(inventoryError.message || "Could not update inventory.");
+      const errorMessage = inventoryError.message || "Could not update inventory.";
+      if (isManagingBatch) setBatchActionError(errorMessage);
+      else setError(errorMessage);
     } finally {
       setIsSavingInventory(false);
     }
+  };
+
+  const startBatchEdit = (batch) => {
+    setBatchActionError("");
+    setBatchEdit({
+      id: batch.id,
+      number: batch.displayBatchCode || formatInventoryBatchCode(batch.batchCode),
+    });
+  };
+
+  const cancelBatchEdit = () => {
+    setBatchEdit(null);
+    setBatchActionError("");
+  };
+
+  const saveBatchNumber = (batch) => {
+    if (batchEdit?.id !== batch.id) return;
+
+    const number = batchEdit.number.trim().toUpperCase();
+    if (!/^[A-Z0-9]{4}(?:-\d{2}-\d{2}-\d{2}|\d{6})$/.test(number) || !parseInventoryBatchCode(number)) {
+      setBatchActionError("Enter a batch number in the format SSSS-YY-MM-NN.");
+      return;
+    }
+
+    const batchCode = formatInventoryBatchCode(number);
+    if (batchCode === formatInventoryBatchCode(batch.batchCode)) {
+      cancelBatchEdit();
+      return;
+    }
+    void updateInventory("rename_batch", batch, batchCode);
+  };
+
+  const deleteBatch = (batch) => {
+    if (isSavingInventory || !batch.canDelete) return;
+
+    const batchCode = batch.displayBatchCode || formatInventoryBatchCode(batch.batchCode);
+    const quantity = Number(batch.quantityRemaining || 0);
+    if (!window.confirm(`Delete batch ${batchCode}? This removes ${quantity} ${quantity === 1 ? "unit" : "units"} from on-hand stock.`)) return;
+    void updateInventory("delete_batch", batch);
   };
 
   const onSave = async (event) => {
@@ -1087,6 +1149,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         <summary className="cursor-pointer text-sm font-medium">
                           Inventory batches ({inventoryBatches.length})
                         </summary>
+                        {batchActionError && <p role="alert" className="mt-2 text-sm text-error">{batchActionError}</p>}
                         <div className="mt-3 max-h-72 overflow-auto">
                           <table className="table table-xs">
                             <thead>
@@ -1100,37 +1163,88 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                               </tr>
                             </thead>
                             <tbody>
-                              {inventoryBatches.map((batch) => (
-                                <tr key={batch.id}>
-                                  <td className="font-mono font-medium">
-                                    {batch.displayBatchCode || formatInventoryBatchCode(batch.batchCode)}
-                                  </td>
-                                  <td>{batch.quantityReceived}</td>
-                                  <td>{batch.quantityRemaining}</td>
-                                  <td>{new Date(batch.createdAt).toLocaleString("en-IN")}</td>
-                                  <td>
-                                    {batch.productionDate ? (
-                                      <span>{batch.productionDate}{!batch.ageEligible && " · Outside cutoff"}</span>
-                                    ) : (
-                                      <div className="flex items-center gap-2">
-                                        <input
-                                          aria-label={`Production date for ${batch.displayBatchCode}`}
-                                          type="date"
-                                          max={getDateKeyInIndia()}
-                                          className="input input-bordered input-xs"
-                                          value={verifiedBatchDates[batch.id] || ""}
-                                          onChange={(event) => setVerifiedBatchDates((current) => ({ ...current, [batch.id]: event.target.value }))}
-                                        />
-                                        <button type="button" className="btn btn-xs" disabled={isSavingInventory || !verifiedBatchDates[batch.id]}
-                                          onClick={() => updateInventory("date_batch", batch)}>
-                                          Verify date
-                                        </button>
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td>{batch.note || "-"}</td>
-                                </tr>
-                              ))}
+                              {inventoryBatches.map((batch) => {
+                                const batchCode = batch.displayBatchCode || formatInventoryBatchCode(batch.batchCode);
+                                const isEditingBatch = editingBatchId === batch.id;
+
+                                return (
+                                  <tr key={batch.id}>
+                                    <td>
+                                      {isEditingBatch ? (
+                                        <div className="space-y-1">
+                                          <input
+                                            ref={batchNumberInputRef}
+                                            type="text"
+                                            aria-label={`Batch number for ${batchCode}`}
+                                            className="input input-bordered input-xs w-36 font-mono uppercase"
+                                            value={batchEdit.number}
+                                            disabled={isSavingInventory}
+                                            onChange={(event) => setBatchEdit({ id: batch.id, number: event.target.value })}
+                                            onKeyDown={(event) => {
+                                              if (event.key === "Enter") {
+                                                event.preventDefault();
+                                                saveBatchNumber(batch);
+                                              } else if (event.key === "Escape") {
+                                                cancelBatchEdit();
+                                              }
+                                            }}
+                                          />
+                                          <div className="flex gap-1">
+                                            <button type="button" className="btn btn-primary btn-xs" disabled={isSavingInventory}
+                                              onClick={() => saveBatchNumber(batch)}>
+                                              Save
+                                            </button>
+                                            <button type="button" className="btn btn-ghost btn-xs" disabled={isSavingInventory}
+                                              onClick={cancelBatchEdit}>
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <>
+                                          <div className="whitespace-nowrap font-mono font-medium">{batchCode}</div>
+                                          <div className="mt-1 flex gap-1">
+                                            <button type="button" className="btn btn-ghost btn-xs" aria-label={`Edit batch ${batchCode}`}
+                                              disabled={isSavingInventory} onClick={() => startBatchEdit(batch)}>
+                                              Edit
+                                            </button>
+                                            {batch.canDelete && (
+                                              <button type="button" className="btn btn-ghost btn-xs text-error" aria-label={`Delete batch ${batchCode}`}
+                                                disabled={isSavingInventory} onClick={() => deleteBatch(batch)}>
+                                                Delete
+                                              </button>
+                                            )}
+                                          </div>
+                                        </>
+                                      )}
+                                    </td>
+                                    <td>{batch.quantityReceived}</td>
+                                    <td>{batch.quantityRemaining}</td>
+                                    <td>{new Date(batch.createdAt).toLocaleString("en-IN")}</td>
+                                    <td>
+                                      {batch.productionDate ? (
+                                        <span>{batch.productionDate}{!batch.ageEligible && " · Outside cutoff"}</span>
+                                      ) : (
+                                        <div className="flex items-center gap-2">
+                                          <input
+                                            aria-label={`Production date for ${batchCode}`}
+                                            type="date"
+                                            max={getDateKeyInIndia()}
+                                            className="input input-bordered input-xs"
+                                            value={verifiedBatchDates[batch.id] || ""}
+                                            onChange={(event) => setVerifiedBatchDates((current) => ({ ...current, [batch.id]: event.target.value }))}
+                                          />
+                                          <button type="button" className="btn btn-xs" disabled={isSavingInventory || !verifiedBatchDates[batch.id]}
+                                            onClick={() => updateInventory("date_batch", batch)}>
+                                            Verify date
+                                          </button>
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td>{batch.note || "-"}</td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

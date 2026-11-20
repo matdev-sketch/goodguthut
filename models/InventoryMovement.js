@@ -41,6 +41,8 @@ const inventoryMovementSchema = mongoose.Schema(
         "batch_date_verified",
         "batch_replaced",
         "batch_adjusted",
+        "batch_renamed",
+        "batch_deleted",
         "reservation_created",
         "reservation_adjusted",
         "reservation_released",
