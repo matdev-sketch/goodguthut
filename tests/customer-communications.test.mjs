@@ -42,6 +42,150 @@ test("confirmation has a paid receipt only when payment was collected", () => {
   }
 });
 
+const getAdminNotificationFixture = ({ env = {}, supportEmail = "support@example.com", sendError } = {}) => {
+  const process = { env };
+  const { getAdminEmails } = load("../libs/admin.js", { process }, ["getAdminEmails"]);
+  const sent = [];
+  const notifications = load("../libs/admin-order-notifications.js", {
+    process, getAdminEmails, emailTemplate,
+    config: { ...config, mailgun: { supportEmail } },
+    formatSubscriptionCadence: (cadence) => cadence || "weekly",
+    formatSubscriptionDate: (date) => date || "",
+    formatSubscriptionDuration: (weeks) => `${weeks} weeks`,
+    console: { error: () => {} },
+    sendResendEmail: async (payload) => {
+      if (sendError) throw sendError;
+      sent.push(payload);
+    },
+  }, ["sendAdminOrderPlanConfirmedEmail", "sendAdminPreorderConfirmedEmail", "notifyAdminsOfPlacedOrder", "notifyAdminsOfPlacedPreorder"]);
+  return { sent, ...notifications };
+};
+
+const adminOrder = {
+  _id: "shared-test-id",
+  orderNumber: "GGH-001",
+  paymentType: "one_time",
+  mode: "one_time",
+  name: "Test <customer>",
+  currency: "INR",
+  total: 650,
+  items: [{ productName: "Ginger & Lime", quantity: 3 }, { sku: "KANJI-01", quantity: 2 }],
+};
+
+test("admin order alert lists the items and exact amount received", async () => {
+  const { sendAdminOrderPlanConfirmedEmail, sendAdminPreorderConfirmedEmail, sent } = getAdminNotificationFixture({
+    env: { ADMIN_ORDER_NOTIFICATION_EMAILS: " first@example.com, second@example.com ", ADMINS: "admin@example.com" },
+  });
+  const paidOrder = { ...adminOrder, payment: { status: "paid", amount: 637.5, paidAt: new Date("2026-11-20T08:00:00Z") } };
+  await sendAdminOrderPlanConfirmedEmail({ orderPlan: paidOrder });
+  await sendAdminOrderPlanConfirmedEmail({ orderPlan: { ...paidOrder } });
+  await sendAdminPreorderConfirmedEmail({ preorder: { ...paidOrder, fulfillmentMethod: "pickup" } });
+
+  for (const email of sent) {
+    assert.deepEqual(email.to, ["first@example.com", "second@example.com"]);
+    assert.match(email.subject, /payment confirmed.*GGH-001/);
+    assert.match(email.text, /Items: Ginger & Lime x 3, KANJI-01 x 2/);
+    assert.match(email.text, /Amount received: INR 637\.50/);
+    assert.match(email.html, /<td>Amount received<\/td><td>INR 637\.50<\/td>/);
+    assert.match(email.html, /Ginger &amp; Lime.*3<\/li>/);
+    assert.doesNotMatch(email.text, /650\.00/);
+  }
+  assert.equal(sent[0].idempotencyKey, "admin-order-plan-shared-test-id");
+  assert.equal(sent[1].idempotencyKey, sent[0].idempotencyKey);
+  assert.equal(sent[2].idempotencyKey, "admin-preorder-shared-test-id");
+
+  await sendAdminOrderPlanConfirmedEmail({
+    orderPlan: { ...adminOrder, payment: { status: "paid", amount: 0, $isDefault: (path) => path === "amount" } },
+  });
+  assert.match(sent[3].text, /Amount received: INR 650\.00/);
+});
+
+test("never-collect, sample, and free-order alerts show zero received", async () => {
+  const { sendAdminOrderPlanConfirmedEmail, sent } = getAdminNotificationFixture();
+  const flags = [
+    { payment: { provider: "manual", status: "not_required", amount: 0 } },
+    { adminOrderKind: "sample", payment: { status: "paid", amount: 650 } },
+    { payment: { status: "not_required", amount: 650 } },
+    { payment: { status: "paid", amount: 0 } },
+  ];
+  for (const overrides of flags) {
+    await sendAdminOrderPlanConfirmedEmail({ orderPlan: { ...adminOrder, ...overrides } });
+  }
+
+  for (const email of sent) {
+    assert.match(email.subject, /new order GGH-001/);
+    assert.match(email.text, /Amount received: INR 0\.00/);
+    assert.match(email.html, /<td>Amount received<\/td><td>INR 0\.00<\/td>/);
+    assert.doesNotMatch(email.text, /Amount to collect|650\.00|Paid at/);
+  }
+  assert.deepEqual(sent[0].to, ["support@example.com"]);
+  assert.match(sent[0].text, /Payment status: Never collect/);
+  assert.match(sent[1].text, /Payment status: Never collect/);
+});
+
+test("unpaid order alerts distinguish money received from the outstanding amount", async () => {
+  const { sendAdminOrderPlanConfirmedEmail, sendAdminPreorderConfirmedEmail, sent } = getAdminNotificationFixture({
+    env: { ADMINS: '["admin@example.com"]' },
+  });
+  await sendAdminOrderPlanConfirmedEmail({
+    orderPlan: { ...adminOrder, payment: { provider: "manual", status: "pending", amount: 650 } },
+  });
+  await sendAdminPreorderConfirmedEmail({
+    preorder: { ...adminOrder, status: "pending", payment: { provider: "", status: "not_required", amount: 650 } },
+  });
+  for (const email of sent) {
+    assert.deepEqual(email.to, ["admin@example.com"]);
+    assert.match(email.text, /Amount received: INR 0\.00/);
+    assert.match(email.text, /Amount to collect: INR 650\.00/);
+    assert.match(email.html, /<td>Amount to collect<\/td><td>INR 650\.00<\/td>/);
+  }
+  assert.match(sent[0].subject, /new order GGH-001/);
+  assert.match(sent[0].text, /Payment status: Collect later/);
+  assert.match(sent[1].subject, /new preorder GGH-001/);
+  assert.match(sent[1].text, /Payment status: Awaiting payment/);
+});
+
+test("admin subscription alerts total prepaid amounts once and legacy charges by paid cycle", async () => {
+  const { sendAdminOrderPlanConfirmedEmail, sent } = getAdminNotificationFixture();
+  const subscription = { ...adminOrder, mode: "recurring", durationWeeks: 4, cadence: "weekly" };
+  await sendAdminOrderPlanConfirmedEmail({
+    orderPlan: { ...subscription, payment: { status: "paid", amount: 650, paidCount: 4 } },
+  });
+  await sendAdminOrderPlanConfirmedEmail({
+    orderPlan: { ...subscription, paymentType: "recurring", payment: { status: "active", amount: 100, paidCount: 2 } },
+  });
+  await sendAdminOrderPlanConfirmedEmail({
+    orderPlan: { ...subscription, paymentType: "recurring", payment: { status: "authenticated", amount: 100, paidCount: 0 } },
+  });
+  assert.match(sent[0].text, /Amount received: INR 650\.00/);
+  assert.match(sent[0].text, /Items per delivery: Ginger & Lime x 3/);
+  assert.match(sent[1].text, /Amount received: INR 200\.00/);
+  assert.match(sent[2].text, /Amount received: INR 0\.00/);
+  assert.doesNotMatch(sent[2].subject, /payment confirmed/);
+});
+
+test("admin alerts record only accepted sends and skip already-sent orders", async () => {
+  let saved = 0;
+  const record = () => ({ ...adminOrder, notifications: {}, save: async () => { saved++; } });
+  const { notifyAdminsOfPlacedOrder, notifyAdminsOfPlacedPreorder, sent } = getAdminNotificationFixture();
+  const orderPlan = record();
+  assert.equal(await notifyAdminsOfPlacedOrder({ orderPlan }), true);
+  assert.equal(await notifyAdminsOfPlacedOrder({ orderPlan }), true);
+  assert.equal(await notifyAdminsOfPlacedPreorder({ preorder: record() }), true);
+  assert.ok(orderPlan.notifications.adminOrderEmailSentAt instanceof Date);
+  assert.equal(sent.length, 2);
+  assert.equal(saved, 2);
+
+  for (const options of [{ supportEmail: "" }, { sendError: new Error("Provider unavailable") }]) {
+    const fixture = getAdminNotificationFixture(options);
+    const unsent = record();
+    assert.equal(await fixture.notifyAdminsOfPlacedOrder({ orderPlan: unsent }), false);
+    assert.equal(unsent.notifications.adminOrderEmailSentAt, undefined);
+    assert.equal(fixture.sent.length, 0);
+  }
+  assert.equal(saved, 2);
+});
+
 test("a send-time estimate is two hours later and rendered in India time", () => {
   const { getEstimatedArrivalAt, formatShipmentArrival } = load("../libs/shipment-eta.js", {},
     ["getEstimatedArrivalAt", "formatShipmentArrival"]);

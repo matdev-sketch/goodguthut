@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import {
-  sendAdminOrderPlanConfirmedEmail,
-  sendAdminPreorderConfirmedEmail,
+  notifyAdminsOfPlacedOrder,
+  notifyAdminsOfPlacedPreorder,
 } from "@/libs/admin-order-notifications";
 import { sendPreorderConfirmationNotifications } from "@/libs/emailSender";
 import { sendOrderPlanConfirmationEmail } from "@/libs/order-plan-notifications";
@@ -494,6 +494,10 @@ export async function POST(req) {
         await orderPlan.save();
         await syncOrderPlanInventoryForSubscriptionEvent(orderPlan, event.event);
         await refreshRouteSnapshots();
+        if (["subscription.authenticated", "subscription.activated"].includes(event.event) &&
+          ["authenticated", "active"].includes(orderPlan.payment?.status)) {
+          await notifyAdminsOfPlacedOrder({ orderPlan });
+        }
       }
 
       const subscription = await Subscription.findOne({
@@ -620,7 +624,6 @@ export async function POST(req) {
 
       if (orderPlan) {
         const shouldSendConfirmationEmail = orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt;
-        const shouldSendAdminOrderEmail = !orderPlan.notifications?.adminOrderEmailSentAt;
 
         applyCapturedOrderPlanPayment({
           orderPlan,
@@ -656,18 +659,7 @@ export async function POST(req) {
           }
         }
 
-        if (shouldSendAdminOrderEmail) {
-          try {
-            await sendAdminOrderPlanConfirmedEmail({ orderPlan });
-            orderPlan.notifications = {
-              ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
-              adminOrderEmailSentAt: new Date(),
-            };
-            await orderPlan.save();
-          } catch (notificationError) {
-            console.error("Failed to send admin order plan confirmation email", notificationError);
-          }
-        }
+        await notifyAdminsOfPlacedOrder({ orderPlan });
 
         return NextResponse.json({ ok: true });
       }
@@ -682,7 +674,6 @@ export async function POST(req) {
         const shouldSendConfirmationNotifications =
           !preorder.notifications?.confirmationEmailSentAt ||
           !preorder.notifications?.confirmationWhatsappSentAt;
-        const shouldSendAdminOrderEmail = !preorder.notifications?.adminOrderEmailSentAt;
 
         applyCapturedPreorderPayment({
           preorder,
@@ -717,18 +708,7 @@ export async function POST(req) {
           }
         }
 
-        if (shouldSendAdminOrderEmail) {
-          try {
-            await sendAdminPreorderConfirmedEmail({ preorder });
-            preorder.notifications = {
-              ...(preorder.notifications?.toObject?.() || preorder.notifications || {}),
-              adminOrderEmailSentAt: new Date(),
-            };
-            await preorder.save();
-          } catch (notificationError) {
-            console.error("Failed to send admin preorder confirmation email", notificationError);
-          }
-        }
+        await notifyAdminsOfPlacedPreorder({ preorder });
 
         return NextResponse.json({ ok: true });
       }
@@ -762,7 +742,6 @@ export async function POST(req) {
         case "payment.captured":
         case "order.paid": {
           const shouldSendConfirmationEmail = orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt;
-          const shouldSendAdminOrderEmail = !orderPlan.notifications?.adminOrderEmailSentAt;
 
           applyCapturedOrderPlanPayment({
             orderPlan,
@@ -792,23 +771,13 @@ export async function POST(req) {
             }
           }
 
-          if (shouldSendAdminOrderEmail) {
-            try {
-              await sendAdminOrderPlanConfirmedEmail({ orderPlan });
-              orderPlan.notifications = {
-                ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
-                adminOrderEmailSentAt: new Date(),
-              };
-              await orderPlan.save();
-            } catch (notificationError) {
-              console.error("Failed to send admin order plan confirmation email", notificationError);
-            }
-          }
+          await notifyAdminsOfPlacedOrder({ orderPlan });
 
           break;
         }
         case "payment.failed": {
           if (orderPlan.payment?.status === "paid") {
+            await notifyAdminsOfPlacedOrder({ orderPlan });
             break;
           }
 
@@ -829,6 +798,7 @@ export async function POST(req) {
               note: "Captured payment reconciled after failure event",
             });
             await refreshRouteSnapshots();
+            await notifyAdminsOfPlacedOrder({ orderPlan });
             break;
           }
 
@@ -876,7 +846,6 @@ export async function POST(req) {
         const shouldSendConfirmationNotifications =
           !preorder.notifications?.confirmationEmailSentAt ||
           !preorder.notifications?.confirmationWhatsappSentAt;
-        const shouldSendAdminOrderEmail = !preorder.notifications?.adminOrderEmailSentAt;
 
         applyCapturedPreorderPayment({
           preorder,
@@ -905,23 +874,13 @@ export async function POST(req) {
           }
         }
 
-        if (shouldSendAdminOrderEmail) {
-          try {
-            await sendAdminPreorderConfirmedEmail({ preorder });
-            preorder.notifications = {
-              ...(preorder.notifications?.toObject?.() || preorder.notifications || {}),
-              adminOrderEmailSentAt: new Date(),
-            };
-            await preorder.save();
-          } catch (notificationError) {
-            console.error("Failed to send admin preorder confirmation email", notificationError);
-          }
-        }
+        await notifyAdminsOfPlacedPreorder({ preorder });
 
         break;
       }
       case "payment.failed": {
         if (preorder.payment?.status === "paid") {
+          await notifyAdminsOfPlacedPreorder({ preorder });
           break;
         }
 
@@ -946,6 +905,7 @@ export async function POST(req) {
               console.error("Failed to refresh preorder delivery route snapshot", routeError);
             }
           }
+          await notifyAdminsOfPlacedPreorder({ preorder });
           break;
         }
 

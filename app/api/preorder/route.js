@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import Preorder from "@/models/Preorder";
+import { notifyAdminsOfPlacedPreorder } from "@/libs/admin-order-notifications";
 import { buildPreorderRequest } from "@/libs/preorder-request";
 import { sendPreorderConfirmationNotifications } from "@/libs/emailSender";
 import { recalculatePreorderWindowRouteSnapshot } from "@/libs/preorder-route-planner";
@@ -158,6 +159,8 @@ export async function POST(req) {
           whatsapp: { status: "failed" },
         };
       }
+    } else {
+      await notifyAdminsOfPlacedPreorder({ preorder });
     }
 
     if (preorder.preorderWindow && preorder.fulfillmentMethod === "delivery" && preorder.status === "confirmed") {

@@ -27,6 +27,7 @@ import { calculateSmallCartFee, SMALL_CART_FEE_MAX_QTY } from "@/libs/cart-fee";
 
 const STOREFRONT_BAG_KEY = "ggh-storefront-bag";
 const LOCKED_SUBSCRIPTION_CADENCE = "weekly";
+const ONE_TIME_DELIVERY_ESTIMATE = "4–5 working days";
 const getScrollBehavior = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 const normalizeDiscountCode = (value = "") => String(value).trim().toUpperCase().replace(/\s+/g, "");
 
@@ -150,6 +151,66 @@ function OrderSummaryItems({ items, label, currency }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+function OrderPaymentConfirmation({ order, confirmationEmailSent, headingRef, onContinue }) {
+  const isSubscription = order.mode === "recurring";
+  const hasInventoryShortfall = order.inventory?.status === "shortfall";
+  const isCancelled = order.status === "cancelled";
+  const firstDelivery = formatSubscriptionDate(order.firstDeliveryDate || order.startDate);
+  const paymentCurrency = order.payment?.currency || order.currency || "INR";
+  const amountPaid = Number(order.payment?.amount ?? order.total);
+
+  return (
+    <section aria-labelledby="order-confirmation-title" className="mx-auto max-w-xl space-y-5 rounded-2xl border border-[#d6c6ae] bg-[#fbf7f0] p-5 text-[#29483b] shadow-xl sm:rounded-[28px] sm:p-8">
+      <div>
+        <h2 id="order-confirmation-title" ref={headingRef} tabIndex={-1} className="scroll-mt-24 text-2xl font-semibold">
+          {hasInventoryShortfall || isCancelled ? "Payment received" : isSubscription ? "Your subscription is confirmed" : "Your order is confirmed"}
+        </h2>
+        {order.orderNumber && <p className="mt-1 text-sm text-[#53675d]">Order {order.orderNumber}</p>}
+      </div>
+
+      <div className="rounded-xl border border-[#cfe2d0] bg-[#eef7ef] px-4 py-3 text-sm">
+        {isCancelled ? (
+          <p>This order was cancelled. Please contact us for help with your payment.</p>
+        ) : hasInventoryShortfall ? (
+          <p>We’ll confirm item availability with you shortly.</p>
+        ) : (
+          <dl className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+            <dt>{isSubscription ? "First delivery" : "Estimated delivery"}</dt>
+            <dd className="font-semibold">{isSubscription ? firstDelivery || "To be confirmed" : ONE_TIME_DELIVERY_ESTIMATE}</dd>
+          </dl>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-[#ddcfb6] bg-[#fffdf8] px-4 py-3">
+        <h3 className="text-sm font-semibold">{isSubscription ? "Items per weekly delivery" : "Items ordered"}</h3>
+        <ul className="mt-2 divide-y divide-[#e4d8c6] text-sm">
+          {(order.items || []).map((item) => (
+            <li key={item.sku} className="flex justify-between gap-4 py-2">
+              <span>{item.productName || item.sku}</span>
+              <span className="shrink-0">Qty {item.quantity}</span>
+            </li>
+          ))}
+        </ul>
+        <dl className="mt-2 border-t border-[#ddcfb6] pt-3">
+          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 font-semibold">
+            <dt>Total paid</dt>
+            <dd>{paymentCurrency} {amountPaid.toFixed(2)}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {confirmationEmailSent && (
+        <p className="break-words text-sm text-[#53675d]">
+          {order.email ? <>We sent a confirmation email to <strong>{order.email}</strong>.</> : "We sent a confirmation email."}
+        </p>
+      )}
+      <button type="button" onClick={onContinue} className="btn btn-outline w-full sm:w-auto">
+        Continue shopping
+      </button>
+    </section>
   );
 }
 
@@ -375,6 +436,7 @@ export default function SubscriptionForm({
   const [activeSubmitAction, setActiveSubmitAction] = useState("checkout");
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [paymentConfirmation, setPaymentConfirmation] = useState(null);
   const [didEmailChange, setDidEmailChange] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [addressLookupError, setAddressLookupError] = useState("");
@@ -429,6 +491,7 @@ export default function SubscriptionForm({
   const phoneInputRef = useRef(null);
   const addressInputRef = useRef(null);
   const orderSummaryRef = useRef(null);
+  const confirmationHeadingRef = useRef(null);
   const loadRazorpay = useRazorpayCheckout();
   const fallbackStartDate = useMemo(
     () =>
@@ -440,6 +503,12 @@ export default function SubscriptionForm({
     [defaultStartDate, deliveryDaysOfWeek, minimumLeadDays]
   );
   const [startDate, setStartDate] = useState(initialValues?.startDate || fallbackStartDate);
+
+  useEffect(() => {
+    if (!paymentConfirmation) return;
+    confirmationHeadingRef.current?.focus({ preventScroll: true });
+    confirmationHeadingRef.current?.scrollIntoView({ block: "start" });
+  }, [paymentConfirmation]);
 
   useEffect(() => {
     if (!initialValues) {
@@ -1474,6 +1543,7 @@ export default function SubscriptionForm({
       ...checkoutData.razorpay,
       handler: async (paymentResult) => {
         isCompletingPaymentRef.current = true;
+        setIsSubmitting(true);
 
         try {
           const serializedPaymentResult = checkoutData.razorpay.order_id
@@ -1500,6 +1570,16 @@ export default function SubscriptionForm({
           }
 
           setError("");
+          if (isShopFlow && verifyData.orderPlan?.payment?.status === "paid") {
+            setPaymentConfirmation({
+              order: verifyData.orderPlan,
+              confirmationEmailSent: verifyData.confirmationEmailSent,
+            });
+            setShowCheckoutDetails(false);
+            resetForCreate();
+            return;
+          }
+
           setSuccessMessage(
             verifyData.confirmationMessage ||
               (isOneTimeMode
@@ -1577,6 +1657,16 @@ export default function SubscriptionForm({
     }
   };
 
+  if (paymentConfirmation) {
+    return (
+      <OrderPaymentConfirmation
+        {...paymentConfirmation}
+        headingRef={confirmationHeadingRef}
+        onContinue={() => setPaymentConfirmation(null)}
+      />
+    );
+  }
+
   return (
     <div className="checkout-flow min-w-0 space-y-4 sm:space-y-6">
       {qrOrder && <AdminOrderQrPayment initialOrder={qrOrder} onOrderUpdated={onOrderSaved} onClose={() => setQrOrder(null)} />}
@@ -1606,6 +1696,7 @@ export default function SubscriptionForm({
         eligibility={recurringEligibility}
         recurringMinTotalQuantity={recurringMinTotalQuantity}
         getSkuMaxSelectable={getSkuMaxSelectable}
+        deliveryDaysOfWeek={deliveryDaysOfWeek}
         basketRef={orderBasketRef}
         validationMessage={fieldErrors.selection || fieldErrors.quantity || ""}
         onContinue={() => {
@@ -2427,7 +2518,7 @@ export default function SubscriptionForm({
               {isShopFlow && (
                 <div ref={deliveryDateRef} className="flex flex-wrap justify-between gap-2">
                   <span>{isOneTimeMode ? "Delivery estimate" : "First delivery estimate"}</span>
-                  <strong>{effectiveStartDate ? "4–5 working days" : "No delivery runs available"}</strong>
+                  <strong>{effectiveStartDate ? ONE_TIME_DELIVERY_ESTIMATE : "No delivery runs available"}</strong>
                   {fieldErrors.deliveryDate && <p className={`basis-full ${fieldErrorClass}`}>{fieldErrors.deliveryDate}</p>}
                 </div>
               )}

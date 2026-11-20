@@ -1,10 +1,11 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, Transition } from "@headlessui/react";
 import Image from "next/image";
 import Link from "next/link";
 import { PREPAID_SUBSCRIPTION_WEEKS, SUBSCRIPTION_PROCESSING_FEE } from "@/libs/prepaid-subscriptions";
+import { formatSubscriptionDate, getDefaultSubscriptionStartDate } from "@/libs/subscription-schedule";
 
 const isSubscribable = (product) => product.category === "kanji" && product.status === "active" && !product.inventoryOnly;
 const money = (value, currency) => new Intl.NumberFormat("en-IN", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(value);
@@ -39,7 +40,22 @@ function QuantityControl({ name, quantity, onChange, canAdd = true }) {
   );
 }
 
-export default function OrderShop({ products, items, cart, isSubscription, onModeChange, onQuantityChange, durationWeeks, onDurationChange, currency, weeklySubtotal, total, processingFee, smallCartFee, discountAmount, deliveryFee, hasDeliveryQuote, eligibility, recurringMinTotalQuantity, getSkuMaxSelectable, onContinue, basketRef, validationMessage = "" }) {
+function QuantityLimitNotice({ quantity, limit, isSubscription, showRestock, restockDate }) {
+  const reachedLimit = quantity >= limit;
+  const showMaximum = reachedLimit && limit > 0;
+  const showRestockNotice = reachedLimit && showRestock;
+
+  return (
+    <p className={showMaximum || showRestockNotice ? "basis-full text-xs leading-relaxed text-[#405a3e]" : "sr-only"} role="status">
+      {showMaximum && <strong className="block">Maximum {limit} per {isSubscription ? "delivery" : "order"}.</strong>}
+      {showRestockNotice && (restockDate ? (
+        <>Next scheduled restock <time dateTime={restockDate} className="font-semibold">{formatSubscriptionDate(restockDate)}</time></>
+      ) : "Next restock date to be announced.")}
+    </p>
+  );
+}
+
+export default function OrderShop({ products, items, cart, isSubscription, onModeChange, onQuantityChange, durationWeeks, onDurationChange, currency, weeklySubtotal, total, processingFee, smallCartFee, discountAmount, deliveryFee, hasDeliveryQuote, eligibility, recurringMinTotalQuantity, getSkuMaxSelectable, deliveryDaysOfWeek, onContinue, basketRef, validationMessage = "" }) {
   const [category, setCategory] = useState("all");
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [showMobileBag, setShowMobileBag] = useState(false);
@@ -50,11 +66,17 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
   const mobileCloseRef = useRef(null);
   const productTitleRef = useRef(null);
   const continueAfterCloseRef = useRef(false);
+  const nextRestockDate = useMemo(() => getDefaultSubscriptionStartDate({
+    deliveryDaysOfWeek,
+    minimumLeadDays: 0,
+    windowDays: 7,
+  }), [deliveryDaysOfWeek]);
+  const productsBySku = new Map(products.map((product) => [product.sku, product]));
   const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
   const categories = [...new Map(products.map((item) => [item.category, item.categoryLabel || "Other"])).entries()];
   const shownProducts = category === "all" ? products : products.filter((item) => item.category === category);
   const canSubscribe = products.some(isSubscribable);
-  const invalidSubscriptionItem = items.some((item) => !products.some((product) => product.sku === item.sku && isSubscribable(product)));
+  const invalidSubscriptionItem = items.some((item) => !isSubscribable(productsBySku.get(item.sku) || {}));
   const overLimitItem = items.find((item) => item.quantity > getSkuMaxSelectable(item.sku));
   const neededQuantity = Math.max(0, recurringMinTotalQuantity - totalQuantity);
   const validSelection = totalQuantity > 0 && items.length <= 12 && !overLimitItem &&
@@ -63,9 +85,15 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
     ? "Remove items unavailable for subscriptions or choose a one-time order."
     : neededQuantity ? `Add ${neededQuantity} more ${neededQuantity === 1 ? "bottle" : "bottles"} to reach the weekly minimum.`
       : eligibility.reason || "Your weekly bag is ready.";
-  const canAddSku = (sku, quantity) => quantity < getSkuMaxSelectable(sku) && (quantity > 0 || items.length < 12);
+  const canAddSku = (limit, quantity) => quantity < limit && (quantity > 0 || items.length < 12);
+  const canShowRestock = (product) => !isSubscription && product?.status === "active" && product.inventoryOnly;
   const focusedSku = useRef(null);
   const handledProductFocus = useRef(false);
+
+  const changeQuantity = (sku, quantity) => {
+    onQuantityChange(sku, quantity);
+    setSelectionError("");
+  };
 
   useEffect(() => {
     if (handledProductFocus.current || !products.length) return;
@@ -131,11 +159,34 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
 
           {isSubscription && <div className="shop-six-pack"><div><strong>Your weekly bag</strong><span>{totalQuantity} selected · minimum {recurringMinTotalQuantity}</span></div><p role="status">{selectionMessage}</p></div>}
 
-          {items.length ? <ul className="shop-bag-items">{items.map((item) => <li key={item.sku}><div><strong>{item.productName}</strong><span>{money(item.unitPrice, currency)} each</span><QuantityControl name={item.productName} quantity={item.quantity} canAdd={canAddSku(item.sku, item.quantity)} onChange={(next) => {
-            onQuantityChange(item.sku, next);
-            setSelectionError("");
-            if (next === 0) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
-          }} /></div><strong>{money(item.lineTotal, currency)}</strong></li>)}</ul> : <div className="shop-empty-bag"><span aria-hidden="true">＋</span><strong>Your next good habit starts here.</strong><p>Add a few favourites from the menu.</p>{mobile && <button type="button" className="shop-dialog-cancel" onClick={() => setShowMobileBag(false)}>Continue shopping</button>}</div>}
+          {items.length ? <ul className="shop-bag-items">{items.map((item) => {
+            const limit = getSkuMaxSelectable(item.sku);
+            return (
+              <li key={item.sku}>
+                <div>
+                  <strong>{item.productName}</strong>
+                  <span>{money(item.unitPrice, currency)} each</span>
+                  <QuantityControl
+                    name={item.productName}
+                    quantity={item.quantity}
+                    canAdd={canAddSku(limit, item.quantity)}
+                    onChange={(next) => {
+                      changeQuantity(item.sku, next);
+                      if (next === 0) requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
+                    }}
+                  />
+                  <QuantityLimitNotice
+                    quantity={item.quantity}
+                    limit={limit}
+                    isSubscription={isSubscription}
+                    showRestock={canShowRestock(productsBySku.get(item.sku))}
+                    restockDate={nextRestockDate}
+                  />
+                </div>
+                <strong>{money(item.lineTotal, currency)}</strong>
+              </li>
+            );
+          })}</ul> : <div className="shop-empty-bag"><span aria-hidden="true">＋</span><strong>Your next good habit starts here.</strong><p>Add a few favourites from the menu.</p>{mobile && <button type="button" className="shop-dialog-cancel" onClick={() => setShowMobileBag(false)}>Continue shopping</button>}</div>}
 
           {isSubscription && <fieldset className="shop-duration"><legend>How many weeks?</legend><div>{PREPAID_SUBSCRIPTION_WEEKS.map((weeks) => <button key={weeks} type="button" aria-pressed={durationWeeks === weeks} onClick={() => onDurationChange(weeks)}><strong>{weeks === 1 ? "1-week trial" : `${weeks} weeks`}</strong><span>{weeks * totalQuantity} bottles total</span></button>)}</div><p>Pay once. Delivery included. No auto-renewal.</p></fieldset>}
           <div className="shop-bag-total">
@@ -195,7 +246,8 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
             {shownProducts.map((product, index) => {
               const qty = Number(cart[product.sku] || 0);
               const subscriptionEligible = isSubscribable(product);
-              const canAdd = canAddSku(product.sku, qty);
+              const limit = getSkuMaxSelectable(product.sku);
+              const canAdd = canAddSku(limit, qty);
               return (
                 <article key={product.sku} id={`shop-product-${product.sku}`} tabIndex={-1} className={`shop-product ${qty ? "is-selected" : ""}`} style={{ "--product-order": Math.min(index, 5) }}>
                   <div className="shop-product-image">
@@ -205,7 +257,22 @@ export default function OrderShop({ products, items, cart, isSubscription, onMod
                   <div className="shop-product-copy">
                     <p className="shop-product-kind">{product.packLabel || product.categoryLabel}</p>
                     <h3><Link className="hover:underline focus-visible:underline" href={`/products/${encodeURIComponent(product.sku)}`}>{product.name}</Link></h3>
-                    <div className="shop-product-bottom"><strong>{money(product.unitPrice, currency)}<small> / {product.category === "pickles" ? "jar" : "bottle"}</small></strong><QuantityControl name={product.name} quantity={qty} canAdd={canAdd} onChange={(next) => { onQuantityChange(product.sku, next); setSelectionError(""); }} /></div>
+                    <div className="shop-product-bottom">
+                      <strong>{money(product.unitPrice, currency)}<small> / {product.category === "pickles" ? "jar" : "bottle"}</small></strong>
+                      <QuantityControl
+                        name={product.name}
+                        quantity={qty}
+                        canAdd={canAdd}
+                        onChange={(next) => changeQuantity(product.sku, next)}
+                      />
+                      <QuantityLimitNotice
+                        quantity={qty}
+                        limit={limit}
+                        isSubscription={isSubscription}
+                        showRestock={canShowRestock(product)}
+                        restockDate={nextRestockDate}
+                      />
+                    </div>
                     <p className="shop-product-note">{product.note || "Slowly fermented, full of character. Made with care in small batches."}</p>
                     <p className="shop-stock"><span aria-hidden="true" />{product.status !== "active" ? "Temporarily unavailable" : product.inventoryOnly && Number(product.inventoryAvailable) < 1 ? "Out of stock" : isSubscription ? subscriptionEligible ? "Available for your plan" : "Available as a one-time order" : product.inventoryTrackingEnabled && Number(product.inventoryAvailable) > 0 ? "In stock · scheduled delivery" : "Available to order"}</p>
                   </div>

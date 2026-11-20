@@ -30,7 +30,8 @@ function serviceFixture() {
     commitPaidOrderInventory: async () => { if (order.inventory.status !== "committed") state.commits++; order.inventory.status = "committed"; return order; },
     releaseOrderInventory: async args => { state.releases++; order.status = args.setOrderStatus; order.payment.status = args.setPaymentStatus; order.inventory.status = args.expired ? "expired" : "released"; return order; },
     recalculateSubscriptionRouteSnapshots: async () => {}, syncCollatoKnowledgeDocument: async () => {},
-    sendOrderPlanConfirmationEmail: async () => { state.emails++; }, sendAdminOrderPlanConfirmedEmail: async () => { state.emails++; },
+    sendOrderPlanConfirmationEmail: async () => { state.emails++; return { status: "sent" }; },
+    sendAdminOrderPlanConfirmedEmail: async () => { state.emails++; return { status: "sent" }; },
     OrderPlan: {
       findById: async () => order,
       findOneAndUpdate: async (query, update) => {
@@ -152,8 +153,8 @@ test("payment racing with cancellation wins and remains confirmed", async () => 
 });
 
 function creationFixture() {
-  const state = { admin: true, body: { mode: "one_time", paymentMethod: "qr" }, qrCalls: 0, checkoutCalls: 0, notifications: 0, releases: 0 };
-  const quote = { mode: "one_time", paymentType: "one_time", currency: "INR", total: 1090 };
+  const state = { admin: true, body: { mode: "one_time", paymentMethod: "qr" }, qrCalls: 0, checkoutCalls: 0, notifications: 0, adminNotifications: [], releases: 0 };
+  const quote = { mode: "one_time", paymentType: "one_time", currency: "INR", total: 1090, items: [{ productName: "Kanji", quantity: 4 }] };
   const deps = {
     NextResponse: { json }, enforceBrowserOrigin: () => null,
     readJsonBody: async () => state.body, jsonError: (error, status) => ({ body: { error }, status }), logAbuseEvent: () => {},
@@ -168,6 +169,9 @@ function creationFixture() {
     getSubscriptionDurationConfig: () => ({ totalCount: 4 }), getSubscriptionEndDate: () => "2026-11-05",
     recalculateSubscriptionRouteSnapshots: async () => {},
     sendOrderPlanConfirmationEmail: async () => { state.notifications++; },
+    notifyAdminsOfPlacedOrder: async ({ orderPlan }) => {
+      state.adminNotifications.push({ items: orderPlan.items, payment: orderPlan.payment });
+    },
     releaseOrderInventory: async () => { state.releases++; },
     console: { error: () => {} },
   };
@@ -190,6 +194,7 @@ test("QR creation requires admin, holds inventory without committing, and never 
   assert.equal(fixture.state.reservation.channel, "admin");
   assert(fixture.state.reservation.expiresAt instanceof Date);
   assert.equal(fixture.state.notifications, 0);
+  assert.equal(fixture.state.adminNotifications.length, 0);
   assert.equal(fixture.state.checkoutCalls, 0);
 });
 
@@ -199,6 +204,7 @@ test("QR failure releases stock and does not fall back to checkout", async () =>
   assert.equal((await fixture.POST({})).status, 502);
   assert.equal(fixture.state.releases, 1);
   assert.equal(fixture.state.checkoutCalls, 0);
+  assert.equal(fixture.state.adminNotifications.length, 0);
 });
 
 test("admin can create a prepaid subscription with QR or manual payment", async () => {
@@ -218,6 +224,8 @@ test("admin can create a prepaid subscription with QR or manual payment", async 
   assert.equal(paidResponse.body.orderPlan.status, "active");
   assert.equal(paidResponse.body.orderPlan.payment.status, "paid");
   assert.equal(paidResponse.body.orderPlan.payment.paidCount, 4);
+  assert.equal(fixture.state.adminNotifications[0].payment.amount, fixture.quote.total);
+  assert.equal(fixture.state.adminNotifications[0].payment.status, "paid");
   fixture.state.body.manualPaymentAction = "collect_later";
   const pendingResponse = await fixture.POST({});
   assert.equal(pendingResponse.status, 200);
@@ -226,6 +234,7 @@ test("admin can create a prepaid subscription with QR or manual payment", async 
   assert.equal(pendingResponse.body.orderPlan.status, "payment_pending");
   assert.equal(pendingResponse.body.orderPlan.payment.remainingCount, 4);
   assert.match(pendingResponse.body.message, /Collect the full payment before deliveries begin/);
+  assert.equal(fixture.state.adminNotifications[1].payment.status, "pending");
 });
 
 test("collect-later admin subscription becomes active and releases legacy stock holds for fresh production when marked paid", async () => {
@@ -286,6 +295,20 @@ test("public one-time checkout continues to create the original Razorpay checkou
   assert.equal(fixture.state.qrCalls, 0);
   assert.equal(fixture.state.allowRequestedDeliveryDate, false);
   assert.equal(fixture.state.reservation.orderPayload.source, "landing");
+  assert.equal(fixture.state.adminNotifications.length, 0);
+});
+
+test("a zero-total website order triggers the admin alert without opening checkout", async () => {
+  const fixture = creationFixture();
+  fixture.state.body = { mode: "one_time" };
+  fixture.quote.total = 0;
+  const response = await fixture.POST({});
+  assert.equal(response.status, 200);
+  assert.equal(fixture.state.checkoutCalls, 0);
+  assert.deepEqual(fixture.state.adminNotifications, [{
+    items: fixture.quote.items,
+    payment: { provider: "", status: "not_required", amount: 0, currency: "INR" },
+  }]);
 });
 
 for (const action of ["collect_later", "never_collect"]) {
@@ -307,6 +330,9 @@ for (const action of ["collect_later", "never_collect"]) {
     assert.equal(fixture.state.reservation.expiresAt, null);
     assert.equal(fixture.state.reservation.commitImmediately, action === "never_collect");
     assert.equal(fixture.state.reservation.orderPayload.source, "admin");
+    assert.equal(fixture.state.adminNotifications.length, 1);
+    assert.deepEqual(fixture.state.adminNotifications[0].items, fixture.quote.items);
+    assert.equal(fixture.state.adminNotifications[0].payment.amount, action === "never_collect" ? 0 : fixture.quote.total);
   });
 }
 
@@ -348,3 +374,62 @@ test("signed QR webhooks reconcile the stored QR even without a Razorpay order I
   assert.equal((await POST(request)).status, 200);
   assert.equal(reconciled, 1);
 });
+
+for (const kind of ["order plan", "preorder"]) {
+  test(`a payment failure webhook alerts admins when it recovers a capture for a pending ${kind}`, async () => {
+    for (const hasCapturedPayment of [false, true]) {
+      const isOrderPlan = kind === "order plan";
+      const actions = [];
+      const alerts = [];
+      const record = {
+        id: "fixture", status: "payment_pending", total: 1090, currency: "INR",
+        payment: { orderId: "order_website", status: "pending" },
+        preorderWindow: isOrderPlan ? undefined : "fixture-window",
+        save: async () => { actions.push("save"); },
+      };
+      const failedPayment = { id: "pay_failed", status: "failed", order_id: record.payment.orderId };
+      const capturedPayment = { ...captured(), order_id: record.payment.orderId };
+      const notify = async (order) => {
+        actions.push("notify");
+        alerts.push({ id: order.id, ...order.payment });
+      };
+      const { POST } = load("../app/api/webhook/razorpay/route.js", {
+        NextResponse: { json }, headers: () => new Headers({ "x-razorpay-signature": "signature" }),
+        verifyRazorpayWebhookSignature: () => true, connectMongo: async () => {},
+        Sku: { find: () => ({ select: () => ({ lean: async () => [] }) }) },
+        buildSeasonalCutoffMapFromCatalog: () => new Map(),
+        OrderPlan: { findOne: async () => isOrderPlan ? record : null },
+        Preorder: { findOne: async () => isOrderPlan ? null : record },
+        isAdminQrOrder: () => false,
+        fetchRazorpayOrderPayments: async (orderId) => {
+          assert.equal(orderId, "order_website");
+          return [failedPayment, hasCapturedPayment ? capturedPayment : { status: "authorized" }];
+        },
+        commitPaidOrderInventory: async () => { actions.push("commit"); },
+        releaseOrderInventory: async () => { actions.push("release"); },
+        recalculateSubscriptionRouteSnapshots: async () => { actions.push("refresh"); },
+        recalculatePreorderWindowRouteSnapshot: async () => { actions.push("refresh"); },
+        notifyAdminsOfPlacedOrder: async ({ orderPlan }) => notify(orderPlan),
+        notifyAdminsOfPlacedPreorder: async ({ preorder }) => notify(preorder),
+      }, ["POST"]);
+      const response = await POST({
+        text: async () => JSON.stringify({ event: "payment.failed", payload: { payment: { entity: failedPayment } } }),
+      });
+
+      assert.equal(response.status, 200);
+      if (hasCapturedPayment) {
+        assert.deepEqual(actions, isOrderPlan ? ["save", "commit", "refresh", "notify"] : ["save", "refresh", "notify"]);
+        assert.equal(record.status, isOrderPlan ? "active" : "confirmed");
+        assert.equal(alerts.length, 1);
+        assert.equal(alerts[0].id, record.id);
+        assert.equal(alerts[0].status, "paid");
+        assert.equal(alerts[0].paymentId, capturedPayment.id);
+        assert.equal(alerts[0].amount, 1090);
+      } else {
+        assert.deepEqual(actions, isOrderPlan ? ["save", "release", "refresh"] : ["save", "refresh"]);
+        assert.equal(record.payment.status, "failed");
+        assert.deepEqual(alerts, []);
+      }
+    }
+  });
+}

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { sendAdminPreorderConfirmedEmail } from "@/libs/admin-order-notifications";
+import { notifyAdminsOfPlacedPreorder } from "@/libs/admin-order-notifications";
 import { sendPreorderConfirmationNotifications } from "@/libs/emailSender";
 import connectMongo from "@/libs/mongoose";
 import { reserveNextOrderNumber } from "@/libs/order-numbers";
@@ -108,6 +108,9 @@ export async function PATCH(req) {
     });
 
     if (existingPreorder) {
+      if (existingPreorder.payment?.status === "paid") {
+        await notifyAdminsOfPlacedPreorder({ preorder: existingPreorder });
+      }
       return NextResponse.json({
         preorder: existingPreorder,
         confirmationMessage: "Payment received. Your preorder is confirmed.",
@@ -141,18 +144,7 @@ export async function PATCH(req) {
       };
     }
 
-    if (!preorder.notifications?.adminOrderEmailSentAt) {
-      try {
-        await sendAdminPreorderConfirmedEmail({ preorder });
-        preorder.notifications = {
-          ...(preorder.notifications?.toObject?.() || preorder.notifications || {}),
-          adminOrderEmailSentAt: new Date(),
-        };
-        await preorder.save();
-      } catch (notificationError) {
-        console.error("Failed to send admin preorder confirmation email", notificationError);
-      }
-    }
+    await notifyAdminsOfPlacedPreorder({ preorder });
 
     if (preorder.preorderWindow && preorder.fulfillmentMethod === "delivery") {
       try {

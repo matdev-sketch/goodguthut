@@ -76,8 +76,10 @@ const finishPaidOrder = async (order) => {
     }, { $set: { [`notifications.${claimField}`]: new Date() } }, { new: true });
     if (!claim) continue;
     try {
-      await send({ orderPlan: order });
-      await OrderPlan.updateOne({ _id: order.id }, { $set: { [`notifications.${field}`]: new Date(), [`notifications.${claimField}`]: null } });
+      const result = await send({ orderPlan: order });
+      const fields = { [`notifications.${claimField}`]: null };
+      if (result?.status === "sent") fields[`notifications.${field}`] = new Date();
+      await OrderPlan.updateOne({ _id: order.id }, { $set: fields });
     } catch (error) {
       await OrderPlan.updateOne({ _id: order.id }, { $set: { [`notifications.${claimField}`]: null } });
       console.error("Failed to send QR order confirmation", error);

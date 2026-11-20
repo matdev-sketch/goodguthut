@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { sendAdminOrderPlanConfirmedEmail } from "@/libs/admin-order-notifications";
+import { notifyAdminsOfPlacedOrder } from "@/libs/admin-order-notifications";
 import connectMongo from "@/libs/mongoose";
 import { sendOrderPlanConfirmationEmail } from "@/libs/order-plan-notifications";
 import { recalculateSubscriptionRouteSnapshots } from "@/libs/subscription-route-planner";
@@ -174,8 +174,13 @@ export async function PATCH(req) {
           actor: { actorType: "system" },
           note: "One-time payment callback reconciled",
         });
+        await notifyAdminsOfPlacedOrder({ orderPlan: committedOrder || orderPlan });
         return NextResponse.json({
           orderPlan: sanitizeOrderPlan(committedOrder || orderPlan),
+          confirmationEmailSent: Boolean(
+            orderPlan.notifications?.confirmationEmailSentAt ||
+            committedOrder?.notifications?.confirmationEmailSentAt
+          ),
           confirmationMessage:
             committedOrder?.inventory?.status === "shortfall"
               ? "Payment received. We will confirm item availability with you shortly."
@@ -245,29 +250,20 @@ export async function PATCH(req) {
 
       if (orderPlan.email?.trim() && !orderPlan.notifications?.confirmationEmailSentAt) {
         try {
-          await sendOrderPlanConfirmationEmail({ orderPlan });
-          orderPlan.notifications = {
-            ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
-            confirmationEmailSentAt: new Date(),
-          };
-          await orderPlan.save();
+          const emailResult = await sendOrderPlanConfirmationEmail({ orderPlan });
+          if (emailResult.status === "sent") {
+            orderPlan.notifications = {
+              ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
+              confirmationEmailSentAt: new Date(),
+            };
+            await orderPlan.save();
+          }
         } catch (notificationError) {
           console.error("Failed to send order plan confirmation email", notificationError);
         }
       }
 
-      if (!orderPlan.notifications?.adminOrderEmailSentAt) {
-        try {
-          await sendAdminOrderPlanConfirmedEmail({ orderPlan });
-          orderPlan.notifications = {
-            ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
-            adminOrderEmailSentAt: new Date(),
-          };
-          await orderPlan.save();
-        } catch (notificationError) {
-          console.error("Failed to send admin order plan confirmation email", notificationError);
-        }
-      }
+      await notifyAdminsOfPlacedOrder({ orderPlan });
       await syncCollatoKnowledgeDocument({
         sourceType: "order_plan",
         id: orderPlan.id,
@@ -277,6 +273,10 @@ export async function PATCH(req) {
 
       return NextResponse.json({
         orderPlan: sanitizeOrderPlan(committedOrder || orderPlan),
+        confirmationEmailSent: Boolean(
+          orderPlan.notifications?.confirmationEmailSentAt ||
+          committedOrder?.notifications?.confirmationEmailSentAt
+        ),
         confirmationMessage:
           committedOrder?.inventory?.status === "shortfall"
             ? "Payment received. We will confirm item availability with you shortly."
@@ -376,17 +376,8 @@ export async function PATCH(req) {
       }
     }
 
-    if (!orderPlan.notifications?.adminOrderEmailSentAt) {
-      try {
-        await sendAdminOrderPlanConfirmedEmail({ orderPlan });
-        orderPlan.notifications = {
-          ...(orderPlan.notifications?.toObject?.() || orderPlan.notifications || {}),
-          adminOrderEmailSentAt: new Date(),
-        };
-        await orderPlan.save();
-      } catch (notificationError) {
-        console.error("Failed to send admin order plan confirmation email", notificationError);
-      }
+    if (["authenticated", "active", "completed"].includes(orderPlan.payment?.status)) {
+      await notifyAdminsOfPlacedOrder({ orderPlan });
     }
     await syncCollatoKnowledgeDocument({
       sourceType: "order_plan",

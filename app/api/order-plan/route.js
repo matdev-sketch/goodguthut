@@ -4,6 +4,7 @@ import connectMongo from "@/libs/mongoose";
 import { buildOrderPlanRequest } from "@/libs/order-plan-request";
 import { getAdminSessionState } from "@/libs/admin-auth";
 import { createAdminOrderQrPayment } from "@/libs/admin-order-qr";
+import { notifyAdminsOfPlacedOrder } from "@/libs/admin-order-notifications";
 import { sendOrderPlanConfirmationEmail } from "@/libs/order-plan-notifications";
 import { recalculateSubscriptionRouteSnapshots } from "@/libs/subscription-route-planner";
 import {
@@ -326,7 +327,12 @@ export async function POST(req) {
       await refreshRouteSnapshots();
     }
 
-    if (!checkoutPayload && !isAdminQrPayment && !(allowManualWithoutPayment && manualPaymentAction === "collect_later") && !(allowManualWithoutPayment && orderPlan.mode === "recurring" && manualPaymentAction === "never_collect")) {
+    const isOrderPlaced = !checkoutPayload && !isAdminQrPayment;
+    if (isOrderPlaced) {
+      await notifyAdminsOfPlacedOrder({ orderPlan });
+    }
+
+    if (isOrderPlaced && !(allowManualWithoutPayment && manualPaymentAction === "collect_later") && !(allowManualWithoutPayment && orderPlan.mode === "recurring" && manualPaymentAction === "never_collect")) {
       try {
         await sendOrderPlanConfirmationEmail({ orderPlan });
         orderPlan.notifications.confirmationEmailSentAt = new Date();

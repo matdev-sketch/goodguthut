@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import config from "@/config";
 import connectMongo from "@/libs/mongoose";
 import { createRazorpayPaymentLink, fetchRazorpayPaymentLink } from "@/libs/razorpay";
-import { sendAdminOrderPlanConfirmedEmail, sendAdminPreorderConfirmedEmail } from "@/libs/admin-order-notifications";
+import { notifyAdminsOfPlacedOrder, notifyAdminsOfPlacedPreorder } from "@/libs/admin-order-notifications";
 import { sendOrderPlanConfirmationEmail } from "@/libs/order-plan-notifications";
 import { sendPreorderConfirmationNotifications } from "@/libs/emailSender";
 import { recalculatePreorderWindowRouteSnapshot } from "@/libs/preorder-route-planner";
@@ -149,18 +149,7 @@ const reconcilePaidPaymentLink = async ({ kind, record }) => {
       }
     }
 
-    if (!record.notifications?.adminOrderEmailSentAt) {
-      try {
-        await sendAdminPreorderConfirmedEmail({ preorder: record });
-        record.notifications = {
-          ...(record.notifications?.toObject?.() || record.notifications || {}),
-          adminOrderEmailSentAt: new Date(),
-        };
-        await record.save();
-      } catch (notificationError) {
-        console.error("Failed to send admin preorder confirmation email", notificationError);
-      }
-    }
+    await notifyAdminsOfPlacedPreorder({ preorder: record });
 
     return true;
   }
@@ -195,18 +184,7 @@ const reconcilePaidPaymentLink = async ({ kind, record }) => {
     }
   }
 
-  if (!record.notifications?.adminOrderEmailSentAt) {
-    try {
-      await sendAdminOrderPlanConfirmedEmail({ orderPlan: record });
-      record.notifications = {
-        ...(record.notifications?.toObject?.() || record.notifications || {}),
-        adminOrderEmailSentAt: new Date(),
-      };
-      await record.save();
-    } catch (notificationError) {
-      console.error("Failed to send admin order plan confirmation email", notificationError);
-    }
-  }
+  await notifyAdminsOfPlacedOrder({ orderPlan: record });
 
   return true;
 };

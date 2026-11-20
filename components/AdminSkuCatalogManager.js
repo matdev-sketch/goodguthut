@@ -1,9 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatInventoryBatchCode } from "@/libs/inventory-batch-codes";
-import { DEFAULT_SKU_MAX_ORDER_QUANTITY, MAX_SKU_ORDER_QUANTITY } from "@/libs/order-quantity";
-import { getDateKeyInIndia } from "@/libs/subscription-schedule";
+import { toast } from "react-hot-toast";
+import { formatInventoryBatchCode, parseInventoryBatchCode } from "@/libs/inventory-batch-codes";
+import {
+  DEFAULT_SKU_MAX_ORDER_QUANTITY,
+  getSkuMaximumOrderQuantity,
+  MAX_SKU_ORDER_QUANTITY,
+} from "@/libs/order-quantity";
+import { normalizeSkuEditorNumbers } from "@/libs/sku-editor-numbers";
+import { getDateKeyInIndia, parseDateKeyToIstDate } from "@/libs/subscription-schedule";
 
 const createEmptySkuForm = () => ({
   id: "",
@@ -44,6 +50,29 @@ const CATEGORY_OPTIONS = [
   { value: "custom_orders", label: "Custom Orders" },
   { value: "other", label: "Other" },
 ];
+
+const SKU_AUTOSAVE_DELAY_MS = 500;
+const SKU_EDITABLE_FIELDS = [
+  "name", "notes", "category", "imageUrl", "shortDescription", "ingredientsLabel",
+  "benefits", "leadTimeDays", "displayOrder", "packLabel", "unitPrice", "hsnCode",
+  "gstRate", "status", "isSeasonal", "recurringCutoffDate", "maximumOrderQuantity", "inventoryBatchPrefix",
+];
+const SKU_INVENTORY_FIELDS = [
+  "inventoryTrackingEnabled", "inventoryOnly", "inventoryOnHand", "inventoryReserved",
+  "inventoryAvailable", "inventoryShortfall", "inventoryAvailability",
+];
+const SAVE_TOAST_OPTIONS = {
+  id: "sku-save",
+  position: "top-center",
+  duration: 1800,
+  style: { fontSize: "12px", padding: "5px 9px" },
+};
+
+const getSeasonalFields = ({ isSeasonal, recurringCutoffDate }) => ({
+  isSeasonal,
+  skuType: isSeasonal ? "seasonal" : "perennial",
+  recurringCutoffDate: isSeasonal ? String(recurringCutoffDate || "").trim() : "",
+});
 
 const hydrateSkuForm = (skuItem = {}) => ({
   id: skuItem.id || "",
@@ -87,8 +116,11 @@ const getDefaultSeasonalCutoffDate = (now = new Date()) => {
 export default function AdminSkuCatalogManager({ embedded = false }) {
   const [skuCatalog, setSkuCatalog] = useState([]);
   const [skuForm, setSkuForm] = useState(createEmptySkuForm);
+  const skuFormRef = useRef(skuForm);
+  const skuDraftsRef = useRef(new Map());
+  const [skuSaveStatuses, setSkuSaveStatuses] = useState({});
   const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [isSavingInventory, setIsSavingInventory] = useState(false);
@@ -101,14 +133,136 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     batchedOnHand: 0,
     legacyUnbatchedOnHand: 0,
   });
-  const [inventoryBatchCode, setInventoryBatchCode] = useState("");
+  const [inventoryBatchSequence, setInventoryBatchSequence] = useState("");
   const [inventoryBatchQuantity, setInventoryBatchQuantity] = useState("");
-  const [inventoryProductionDate, setInventoryProductionDate] = useState("");
+  const [inventoryProductionDate, setInventoryProductionDate] = useState(() => getDateKeyInIndia());
   const [verifiedBatchDates, setVerifiedBatchDates] = useState({});
   const [batchExistingStock, setBatchExistingStock] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const editorRef = useRef(null);
+  const skuSaveStatus = skuSaveStatuses[skuForm.id];
+  const canChangeProduct = !isLoading && !isCreating && !isDeleting && !isSavingInventory && !isUploadingImage;
+  const today = getDateKeyInIndia();
+  const batchSymbol = skuForm.inventoryBatchPrefix;
+  const hasValidBatchSymbol = /^[A-Z0-9]{4}$/.test(batchSymbol);
+  const savedBatchSymbol = skuCatalog.find((item) => item.id === skuForm.id)?.inventoryBatchPrefix || "";
+  const inFlightBatchSymbol = skuDraftsRef.current.get(skuForm.id)?.inFlight?.inventoryBatchPrefix;
+  const isBatchSymbolPending = hasValidBatchSymbol && (
+    batchSymbol !== savedBatchSymbol ||
+    (inFlightBatchSymbol !== undefined && inFlightBatchSymbol !== batchSymbol)
+  );
+  const batchYearMonth =
+    inventoryProductionDate <= today && parseDateKeyToIstDate(inventoryProductionDate)
+      ? inventoryProductionDate.slice(2, 7)
+      : "";
+  const batchCodePrefix = `${batchSymbol || "SKU"}-${batchYearMonth || "YY-MM"}-`;
+
+  const replaceSkuForm = useCallback((nextSku) => {
+    skuFormRef.current = nextSku;
+    setSkuForm(nextSku);
+  }, []);
+
+  const loadSkuForm = useCallback((skuItem) => {
+    const draft = skuDraftsRef.current.get(skuItem.id);
+    replaceSkuForm({ ...hydrateSkuForm(skuItem), ...draft?.inFlight, ...draft?.pending });
+  }, [replaceSkuForm]);
+
+  const setSkuSaveStatus = useCallback((id, status) => {
+    setSkuSaveStatuses((current) => ({ ...current, [id]: status }));
+  }, []);
+
+  const saveSkuDraft = useCallback(async function saveSkuDraft(id, keepalive = false) {
+    const draft = skuDraftsRef.current.get(id);
+    if (!draft || draft.inFlight || !Object.keys(draft.pending).length) return;
+
+    window.clearTimeout(draft.timer);
+    draft.timer = null;
+    const submitted = draft.pending;
+    draft.pending = {};
+    draft.inFlight = submitted;
+    setSkuSaveStatus(id, { saving: true });
+
+    let saveError = "";
+    try {
+      const response = await fetch(`/api/admin/skus/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(submitted),
+        keepalive,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not save product.");
+
+      // Keep derived inventory data and update only the fields this save changed.
+      const saved = Object.fromEntries(Object.keys(submitted)
+        .filter((field) => Object.hasOwn(data.sku, field))
+        .map((field) => [field, data.sku[field]]));
+      if (Object.hasOwn(submitted, "isSeasonal")) saved.isSeasonal = data.sku.skuType === "seasonal";
+      if (saved.category) saved.categoryLabel = CATEGORY_OPTIONS.find((option) => option.value === saved.category)?.label;
+      setSkuCatalog((current) => current.map((item) => item.id === id ? { ...item, ...saved } : item));
+    } catch (error) {
+      saveError = error.message || "Could not save product.";
+    } finally {
+      const hasNewEdits = Object.keys(draft.pending).length > 0;
+      if (saveError) draft.pending = { ...submitted, ...draft.pending };
+      draft.inFlight = null;
+
+      if (hasNewEdits) {
+        if (draft.timer === null) void saveSkuDraft(id, keepalive);
+      } else if (saveError) {
+        setSkuSaveStatus(id, { error: saveError });
+        toast.error(saveError, { ...SAVE_TOAST_OPTIONS, duration: 4000 });
+      } else {
+        skuDraftsRef.current.delete(id);
+        setSkuSaveStatus(id, null);
+        toast("Product saved", { ...SAVE_TOAST_OPTIONS, icon: "✓" });
+      }
+    }
+  }, [setSkuSaveStatus]);
+
+  const editSkuForm = (update) => {
+    const current = skuFormRef.current;
+    const next = update(current);
+    replaceSkuForm(next);
+    if (!next.id) return;
+
+    const changes = Object.fromEntries(SKU_EDITABLE_FIELDS
+      .filter((field) => next[field] !== current[field])
+      .map((field) => [field, next[field]]));
+    if (!Object.keys(changes).length) return;
+    if (Object.hasOwn(changes, "isSeasonal") || Object.hasOwn(changes, "recurringCutoffDate")) {
+      Object.assign(changes, getSeasonalFields(next));
+    }
+
+    const draft = skuDraftsRef.current.get(next.id) || { pending: {}, inFlight: null, timer: null };
+    skuDraftsRef.current.set(next.id, draft);
+    Object.assign(draft.pending, changes);
+    setSkuSaveStatus(next.id, { saving: true });
+    window.clearTimeout(draft.timer);
+    draft.timer = window.setTimeout(() => {
+      draft.timer = null;
+      void saveSkuDraft(next.id);
+    }, SKU_AUTOSAVE_DELAY_MS);
+  };
+
+  useEffect(() => {
+    const flushQueuedSaves = (keepalive = false) => {
+      for (const [id, draft] of skuDraftsRef.current) {
+        if (draft.timer === null) continue;
+        window.clearTimeout(draft.timer);
+        draft.timer = null;
+        void saveSkuDraft(id, keepalive);
+      }
+    };
+
+    const flushOnPageHide = () => flushQueuedSaves(true);
+    window.addEventListener("pagehide", flushOnPageHide);
+    return () => {
+      window.removeEventListener("pagehide", flushOnPageHide);
+      flushQueuedSaves();
+    };
+  }, [saveSkuDraft]);
 
   const activeCount = useMemo(
     () => skuCatalog.filter((item) => item.status === "active").length,
@@ -135,20 +289,20 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       setSkuCatalog(nextCatalog);
 
       if (!nextCatalog.length) {
-        setSkuForm(createEmptySkuForm());
+        replaceSkuForm(createEmptySkuForm());
         return;
       }
 
       if (preferredSkuId) {
         const nextSku = nextCatalog.find((item) => item.id === preferredSkuId);
         if (nextSku) {
-          setSkuForm(hydrateSkuForm(nextSku));
+          loadSkuForm(nextSku);
           return;
         }
       }
 
       const first = nextCatalog[0];
-      setSkuForm(hydrateSkuForm(first));
+      loadSkuForm(first);
     } catch (loadError) {
       setError(loadError.message || "Could not load products.");
     } finally {
@@ -156,7 +310,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [loadSkuForm, replaceSkuForm]);
 
   useEffect(() => {
     refreshData("");
@@ -193,16 +347,17 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
   }, [skuForm.id]);
 
   const selectSku = (skuItem) => {
+    if (skuForm.id === skuItem.id) return;
     setError("");
     setMessage("");
-    setSkuForm(hydrateSkuForm(skuItem));
+    loadSkuForm(skuItem);
     setInventoryOnHandInput(Number(skuItem.inventoryOnHand || 0));
     setInventoryMovements([]);
     setInventoryBatches([]);
     setInventoryBatchSummary({ batchedOnHand: 0, legacyUnbatchedOnHand: 0 });
-    setInventoryBatchCode("");
+    setInventoryBatchSequence("");
     setInventoryBatchQuantity("");
-    setInventoryProductionDate("");
+    setInventoryProductionDate(getDateKeyInIndia());
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
     setInventoryNote("");
@@ -213,14 +368,14 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
   const startNewSku = () => {
     setError("");
     setMessage("");
-    setSkuForm(createEmptySkuForm());
+    replaceSkuForm(createEmptySkuForm());
     setInventoryOnHandInput(0);
     setInventoryMovements([]);
     setInventoryBatches([]);
     setInventoryBatchSummary({ batchedOnHand: 0, legacyUnbatchedOnHand: 0 });
-    setInventoryBatchCode("");
+    setInventoryBatchSequence("");
     setInventoryBatchQuantity("");
-    setInventoryProductionDate("");
+    setInventoryProductionDate(getDateKeyInIndia());
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
     setInventoryNote("");
@@ -242,6 +397,39 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       return;
     }
 
+    const isAddingBatch = action === "add_batch" || action === "batch_existing_stock";
+    if (isAddingBatch && isBatchSymbolPending) return;
+    const enteredSequence = inventoryBatchSequence.trim();
+    const batchCode = `${batchCodePrefix}${enteredSequence.padStart(2, "0")}`;
+    const batchQuantity = Number(inventoryBatchQuantity);
+    if (isAddingBatch) {
+      let error = "";
+      if (!hasValidBatchSymbol) {
+        error = "Enter a four-character SKU symbol using letters or numbers.";
+      } else if (!batchYearMonth) {
+        error = "Enter a valid production date on or before today.";
+      } else if (!/^\d{1,2}$/.test(enteredSequence) || !parseInventoryBatchCode(batchCode)) {
+        error = "Enter a batch sequence from 01 to 99.";
+      } else if (!Number.isSafeInteger(batchQuantity) || batchQuantity < 1) {
+        error = "Batch quantity must be a whole number greater than zero.";
+      }
+
+      if (error) {
+        setError(error);
+        toast.error(error, { ...SAVE_TOAST_OPTIONS, duration: 4000 });
+        return;
+      }
+    }
+
+    const onHand = Number(inventoryOnHandInput);
+    if (action === "set_on_hand" && (String(inventoryOnHandInput).trim() === "" ||
+      !Number.isSafeInteger(onHand) || onHand < 0 || onHand > skuForm.inventoryOnHand)) {
+      const error = `Physical on-hand must be a whole number from 0 to ${skuForm.inventoryOnHand}.`;
+      setError(error);
+      toast.error(error, { ...SAVE_TOAST_OPTIONS, duration: 4000 });
+      return;
+    }
+
     setError("");
     setMessage("");
     setIsSavingInventory(true);
@@ -252,10 +440,10 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          onHand: Number(inventoryOnHandInput || 0),
-          batchCode: batch?.batchCode || inventoryBatchCode,
+          onHand,
+          batchCode: batch?.batchCode || (isAddingBatch ? batchCode : ""),
           productionDate: batch ? verifiedBatchDates[batch.id] : inventoryProductionDate,
-          quantity: Number(inventoryBatchQuantity || 0),
+          quantity: batchQuantity,
           note: action === "set_on_hand" ? inventoryCorrectionNote : inventoryNote,
         }),
       });
@@ -265,10 +453,11 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       }
 
       const nextSku = hydrateSkuForm(data.sku || {});
-      setSkuForm(nextSku);
+      const inventoryFields = Object.fromEntries(SKU_INVENTORY_FIELDS.map((field) => [field, nextSku[field]]));
+      replaceSkuForm({ ...skuFormRef.current, ...inventoryFields });
       setSkuCatalog((current) =>
         current.map((item) =>
-          item.id === nextSku.id ? { ...item, ...(data.sku || {}) } : item
+          item.id === nextSku.id ? { ...item, ...inventoryFields } : item
         )
       );
       setInventoryOnHandInput(Number(data.sku?.inventoryOnHand || 0));
@@ -281,13 +470,13 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       if (action === "set_on_hand") {
         setInventoryCorrectionNote("");
       }
-      if (["add_batch", "batch_existing_stock"].includes(action)) {
-        setInventoryBatchCode("");
+      if (isAddingBatch) {
+        setInventoryBatchSequence("");
         setInventoryBatchQuantity("");
-        setInventoryProductionDate("");
+        setInventoryProductionDate(getDateKeyInIndia());
         setBatchExistingStock(false);
       }
-      setMessage(
+      toast(
         action === "disable"
           ? "Inventory tracking disabled."
           : action === "enable"
@@ -298,7 +487,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                 ? "Existing stock recorded as a dated batch."
                 : action === "date_batch"
                   ? "Production date verified."
-                  : action.endsWith("_inventory_only") ? "Order stock limit updated." : "On-hand inventory updated."
+                  : action.endsWith("_inventory_only") ? "Order stock limit updated." : "On-hand inventory updated.",
+        { ...SAVE_TOAST_OPTIONS, icon: "✓" }
       );
     } catch (inventoryError) {
       setError(inventoryError.message || "Could not update inventory.");
@@ -309,45 +499,45 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
 
   const onSave = async (event) => {
     event.preventDefault();
+    if (skuForm.id) {
+      await saveSkuDraft(skuForm.id);
+      return;
+    }
+    if (!canChangeProduct) return;
+
     setError("");
     setMessage("");
-    setIsSaving(true);
+    setIsCreating(true);
 
     try {
-      const isEditing = Boolean(skuForm.id);
-      const response = await fetch(
-        isEditing ? `/api/admin/skus/${skuForm.id}` : "/api/admin/skus",
-        {
-          method: isEditing ? "PUT" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...skuForm,
-            isSeasonal: skuForm.isSeasonal === true,
-            skuType: skuForm.isSeasonal === true ? "seasonal" : "perennial",
-            recurringCutoffDate:
-              skuForm.isSeasonal === true
-                ? String(skuForm.recurringCutoffDate || "").trim()
-                : "",
-          }),
-        }
-      );
+      const response = await fetch("/api/admin/skus", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...skuForm,
+          ...normalizeSkuEditorNumbers(skuForm),
+          ...getSeasonalFields(skuForm),
+        }),
+      });
       const data = await response.json();
 
       if (!response.ok) {
         throw new Error(data.error || "Could not save product.");
       }
 
-      await refreshData(data.sku?.id || skuForm.id, { showLoader: false });
-      setMessage(isEditing ? "Product updated." : "Product created.");
+      await refreshData(data.sku?.id, { showLoader: false });
+      toast("Product created", { ...SAVE_TOAST_OPTIONS, icon: "✓" });
     } catch (saveError) {
-      setError(saveError.message || "Could not save product.");
+      const error = saveError.message || "Could not save product.";
+      setError(error);
+      toast.error(error, { ...SAVE_TOAST_OPTIONS, duration: 4000 });
     } finally {
-      setIsSaving(false);
+      setIsCreating(false);
     }
   };
 
   const onDelete = async () => {
-    if (!skuForm.id || isDeleting) {
+    if (!skuForm.id || !canChangeProduct || skuSaveStatus?.saving) {
       return;
     }
 
@@ -373,6 +563,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         throw new Error(data.error || "Could not delete product.");
       }
 
+      skuDraftsRef.current.delete(skuForm.id);
+      setSkuSaveStatus(skuForm.id, null);
       await refreshData("", { showLoader: false });
       setMessage("Product deleted.");
     } catch (deleteError) {
@@ -409,8 +601,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         throw new Error(data.error || "Could not upload image.");
       }
 
-      setSkuForm((current) => ({ ...current, imageUrl: data.url || "" }));
-      setMessage("Image uploaded. Save the product to keep this image.");
+      editSkuForm((current) => ({ ...current, imageUrl: data.url || "" }));
+      if (!skuForm.id) setMessage("Image uploaded.");
     } catch (uploadError) {
       setError(uploadError.message || "Could not upload image.");
     } finally {
@@ -430,7 +622,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         </div>
         <div className="flex items-center gap-3">
           <div className="badge badge-outline">{activeCount} active</div>
-          <button type="button" className="btn btn-outline" onClick={startNewSku}>
+          <button type="button" className="btn btn-outline" disabled={!canChangeProduct} onClick={startNewSku}>
             New product
           </button>
         </div>
@@ -439,7 +631,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
 
       {embedded && (
         <div className="flex justify-end">
-          <button type="button" className="btn btn-outline" onClick={startNewSku}>
+          <button type="button" className="btn btn-outline" disabled={!canChangeProduct} onClick={startNewSku}>
             New product
           </button>
         </div>
@@ -459,6 +651,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                 <button
                   key={skuItem.id}
                   type="button"
+                  disabled={!canChangeProduct}
                   className={`w-full rounded-2xl border p-4 text-left transition ${
                     skuForm.id === skuItem.id
                       ? "border-primary bg-primary/10"
@@ -510,6 +703,11 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         {Number(skuItem.inventoryAvailable || 0)} available
                       </div>
                     )}
+                    {skuItem.inventoryOnly === true && (
+                      <div className="badge badge-outline">
+                        Limit {getSkuMaximumOrderQuantity(skuItem)} per order
+                      </div>
+                    )}
                   </div>
                   {(skuItem.isSeasonal === true || skuItem.skuType === "seasonal") &&
                     skuItem.recurringCutoffDate && (
@@ -532,9 +730,18 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
           <form
             ref={editorRef}
             onSubmit={onSave}
+            noValidate
             className="rounded-2xl border border-base-300 bg-base-200 p-4"
           >
-            <div className="grid gap-4 md:grid-cols-2">
+            {skuSaveStatus?.error && (
+              <div className="mb-4 flex flex-wrap items-center gap-2 text-sm text-error" role="alert">
+                <span>{skuSaveStatus.error}</span>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => saveSkuDraft(skuForm.id)}>
+                  Retry save
+                </button>
+              </div>
+            )}
+            <fieldset disabled={isCreating || isDeleting} className="grid min-w-0 gap-4 md:grid-cols-2">
               <label className="form-control w-full">
                 <div className="label"><span className="label-text">SKU code</span></div>
                 <input
@@ -542,7 +749,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   disabled={Boolean(skuForm.id)}
                   value={skuForm.sku}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, sku: event.target.value.toUpperCase() }))
+                    editSkuForm((current) => ({ ...current, sku: event.target.value.toUpperCase() }))
                   }
                 />
               </label>
@@ -552,7 +759,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   className="select select-bordered"
                   value={skuForm.status}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, status: event.target.value }))
+                    editSkuForm((current) => ({ ...current, status: event.target.value }))
                   }
                 >
                   <option value="active">Active</option>
@@ -566,7 +773,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   className="toggle toggle-sm"
                   checked={skuForm.isSeasonal === true}
                   onChange={(event) =>
-                    setSkuForm((current) => {
+                    editSkuForm((current) => {
                       const nextIsSeasonal = event.target.checked;
 
                       return {
@@ -582,21 +789,6 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                 />
                 <span className="label-text">Seasonal item</span>
               </label>
-              <label className="form-control w-full">
-                <span className="label label-text">Maximum quantity per order for this SKU</span>
-                <input
-                  type="number"
-                  min="1"
-                  max={MAX_SKU_ORDER_QUANTITY}
-                  step="1"
-                  placeholder={String(DEFAULT_SKU_MAX_ORDER_QUANTITY)}
-                  className="input input-bordered"
-                  value={skuForm.maximumOrderQuantity}
-                  onChange={(event) => setSkuForm((current) => ({ ...current, maximumOrderQuantity: event.target.value }))}
-                />
-                <span className="label label-text-alt">Leave blank to use the default of {DEFAULT_SKU_MAX_ORDER_QUANTITY}.</span>
-              </label>
-
               {skuForm.isSeasonal && (
                 <label className="form-control w-full md:col-span-2">
                   <div className="label items-center">
@@ -613,7 +805,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                     className="input input-bordered"
                     value={skuForm.recurringCutoffDate || ""}
                     onChange={(event) =>
-                      setSkuForm((current) => ({
+                      editSkuForm((current) => ({
                         ...current,
                         recurringCutoffDate: event.target.value,
                       }))
@@ -653,24 +845,46 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
 
                 {!skuForm.id && (
                   <div className="mt-4 rounded-xl bg-base-200 p-3 text-sm opacity-75">
-                    Save the product first, then enable inventory tracking and enter its opening stock.
+                    Create the product first, then enable inventory tracking and enter its opening stock.
                   </div>
                 )}
 
+                {skuForm.id && skuForm.inventoryTrackingEnabled && (
+                  <label className="label mt-3 cursor-pointer justify-start gap-3">
+                    <input
+                      type="checkbox"
+                      className="toggle toggle-sm toggle-primary"
+                      checked={skuForm.inventoryOnly}
+                      disabled={isSavingInventory}
+                      onChange={(event) => updateInventory(event.target.checked ? "enable_inventory_only" : "disable_inventory_only")}
+                    />
+                    <span className="label-text">Inventory only. Limit orders to stock and exclude this SKU from subscriptions.</span>
+                  </label>
+                )}
+
+                <div className="form-control mt-3 w-full max-w-sm">
+                  <label htmlFor="sku-max-order-quantity" className="label label-text">
+                    Maximum units per order
+                  </label>
+                  <input
+                    id="sku-max-order-quantity"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder={String(DEFAULT_SKU_MAX_ORDER_QUANTITY)}
+                    aria-describedby="sku-max-order-quantity-help"
+                    className="input input-bordered"
+                    disabled={isSavingInventory}
+                    value={skuForm.maximumOrderQuantity}
+                    onChange={(event) => editSkuForm((current) => ({ ...current, maximumOrderQuantity: event.target.value }))}
+                  />
+                  <p id="sku-max-order-quantity-help" className="mt-1 text-xs opacity-75">
+                    Enter a whole number from 1 to {MAX_SKU_ORDER_QUANTITY}, or leave blank for the default of {DEFAULT_SKU_MAX_ORDER_QUANTITY} units.
+                    {skuForm.inventoryOnly && " Customers can order up to this limit or the eligible stock available, whichever is lower."}
+                  </p>
+                </div>
+
                 {skuForm.id && (
                   <>
-                    {skuForm.inventoryTrackingEnabled && (
-                      <label className="label mt-3 cursor-pointer justify-start gap-3">
-                        <input
-                          type="checkbox"
-                          className="toggle toggle-sm toggle-primary"
-                          checked={skuForm.inventoryOnly}
-                          disabled={isSavingInventory}
-                          onChange={(event) => updateInventory(event.target.checked ? "enable_inventory_only" : "disable_inventory_only")}
-                        />
-                        <span className="label-text">Inventory only. Limit orders to stock and exclude this SKU from subscriptions.</span>
-                      </label>
-                    )}
                     {skuForm.inventoryTrackingEnabled && (
                       <div className="mt-4 grid gap-3 sm:grid-cols-4">
                         <div className="rounded-xl bg-base-200 p-3">
@@ -706,10 +920,8 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         <div className="mt-4 rounded-xl border border-base-300 bg-base-200/60 p-4">
                           <div className="font-medium">Add inventory batch</div>
                           <div className="mt-1 text-xs opacity-70">
-                            Batch numbers are stored without separators and displayed as SSSS-YY-MM-NN.
-                            {skuForm.inventoryBatchPrefix
-                              ? ` This SKU uses the ${skuForm.inventoryBatchPrefix} prefix.`
-                              : " The first batch sets this SKU’s four-character prefix."}
+                            Use a four-character SKU symbol for future batches. The batch year and month come from the production date.
+                            {" "}<span id="inventory-batch-sequence-help">Enter a sequence from 01 to 99. Single digits get a leading zero.</span>
                           </div>
                           {inventoryBatchSummary.legacyUnbatchedOnHand > 0 && (
                             <label className="label mt-2 cursor-pointer justify-start gap-3">
@@ -717,7 +929,12 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 type="checkbox"
                                 className="checkbox checkbox-sm"
                                 checked={batchExistingStock}
-                                onChange={(event) => setBatchExistingStock(event.target.checked)}
+                                disabled={isSavingInventory}
+                                onChange={(event) => {
+                                  const recordExisting = event.target.checked;
+                                  setBatchExistingStock(recordExisting);
+                                  setInventoryProductionDate(recordExisting ? "" : getDateKeyInIndia());
+                                }}
                               />
                               <span className="label-text">Record existing unbatched stock without increasing on-hand quantity</span>
                             </label>
@@ -725,42 +942,62 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                           <div className="mt-3 grid gap-3 sm:grid-cols-2 md:items-end">
                             <label className="form-control">
                               <div className="label py-1">
-                                <span className="label-text">Batch number</span>
+                                <span className="label-text">SKU symbol</span>
                               </div>
                               <input
                                 type="text"
                                 inputMode="text"
-                                maxLength={13}
+                                maxLength={4}
                                 className="input input-bordered font-mono uppercase"
-                                value={inventoryBatchCode}
-                                placeholder="KCSK-26-09-01"
+                                value={batchSymbol}
+                                placeholder="PPSP"
                                 disabled={isSavingInventory}
-                                onChange={(event) =>
-                                  setInventoryBatchCode(
-                                    formatInventoryBatchCode(event.target.value)
-                                  )
-                                }
+                                onChange={(event) => {
+                                  const symbol = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+                                  editSkuForm((current) => ({ ...current, inventoryBatchPrefix: symbol }));
+                                }}
                               />
                             </label>
                             <label className="form-control">
                               <span className="label label-text">Production date</span>
                               <input
                                 type="date"
-                                max={getDateKeyInIndia()}
+                                max={today}
                                 aria-required="true"
                                 value={inventoryProductionDate}
                                 className="input input-bordered"
+                                disabled={isSavingInventory}
                                 onChange={(event) => setInventoryProductionDate(event.target.value)}
                               />
                             </label>
+                            <div className="form-control">
+                              <label htmlFor="inventory-batch-sequence" className="label label-text py-1">
+                                Batch sequence
+                              </label>
+                              <div className="join w-full">
+                                <span id="inventory-batch-code-prefix" className="input input-bordered join-item flex items-center bg-base-200 font-mono">
+                                  {batchCodePrefix}
+                                </span>
+                                <input
+                                  id="inventory-batch-sequence"
+                                  type="text"
+                                  inputMode="numeric"
+                                  aria-describedby="inventory-batch-code-prefix inventory-batch-sequence-help"
+                                  className="input input-bordered join-item min-w-0 flex-1 font-mono"
+                                  value={inventoryBatchSequence}
+                                  placeholder="NN"
+                                  disabled={isSavingInventory}
+                                  onChange={(event) => setInventoryBatchSequence(event.target.value)}
+                                />
+                              </div>
+                            </div>
                             <label className="form-control">
                               <div className="label py-1">
                                 <span className="label-text">Quantity</span>
                               </div>
                               <input
-                                type="number"
-                                min="1"
-                                step="1"
+                                type="text"
+                                inputMode="numeric"
                                 className="input input-bordered"
                                 value={inventoryBatchQuantity}
                                 placeholder="0"
@@ -783,15 +1020,14 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                             <button
                               type="button"
                               className="btn btn-primary"
-                              disabled={
-                                isSavingInventory ||
-                                !inventoryBatchCode ||
-                                !inventoryProductionDate ||
-                                Number(inventoryBatchQuantity || 0) < 1
-                              }
+                              disabled={isSavingInventory || isBatchSymbolPending}
                               onClick={() => updateInventory(batchExistingStock ? "batch_existing_stock" : "add_batch")}
                             >
-                              {isSavingInventory ? "Saving..." : batchExistingStock ? "Record existing batch" : "Add batch"}
+                              {isSavingInventory
+                                ? "Saving..."
+                                : isBatchSymbolPending
+                                  ? skuSaveStatus?.error ? "Save SKU symbol first" : "Saving SKU symbol…"
+                                  : batchExistingStock ? "Record existing batch" : "Add batch"}
                             </button>
                           </div>
                         </div>
@@ -809,18 +1045,12 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 <span className="label-text">Physical on-hand</span>
                               </div>
                               <input
-                                type="number"
-                                min="0"
-                                max={skuForm.inventoryOnHand}
-                                step="1"
+                                type="text"
+                                inputMode="numeric"
                                 className="input input-bordered"
                                 value={inventoryOnHandInput}
                                 disabled={isSavingInventory}
-                                onChange={(event) =>
-                                  setInventoryOnHandInput(
-                                    Math.max(0, Number(event.target.value || 0))
-                                  )
-                                }
+                                onChange={(event) => setInventoryOnHandInput(event.target.value)}
                               />
                             </label>
                             <label className="form-control">
@@ -951,7 +1181,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   className="input input-bordered"
                   value={skuForm.name}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, name: event.target.value }))
+                    editSkuForm((current) => ({ ...current, name: event.target.value }))
                   }
                 />
               </label>
@@ -961,7 +1191,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   className="select select-bordered"
                   value={skuForm.category}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, category: event.target.value }))
+                    editSkuForm((current) => ({ ...current, category: event.target.value }))
                   }
                 >
                   {CATEGORY_OPTIONS.map((category) => (
@@ -974,14 +1204,14 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
               <label className="form-control w-full">
                 <div className="label"><span className="label-text">Display order</span></div>
                 <input
-                  type="number"
-                  step="1"
+                  type="text"
+                  inputMode="numeric"
                   className="input input-bordered"
                   value={skuForm.displayOrder}
                   onChange={(event) =>
-                    setSkuForm((current) => ({
+                    editSkuForm((current) => ({
                       ...current,
-                      displayOrder: Number(event.target.value || 0),
+                      displayOrder: event.target.value,
                     }))
                   }
                 />
@@ -989,15 +1219,14 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
               <label className="form-control w-full">
                 <div className="label"><span className="label-text">Price</span></div>
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-bordered"
                   value={skuForm.unitPrice}
                   onChange={(event) =>
-                    setSkuForm((current) => ({
+                    editSkuForm((current) => ({
                       ...current,
-                      unitPrice: Number(event.target.value || 0),
+                      unitPrice: event.target.value,
                     }))
                   }
                 />
@@ -1008,23 +1237,21 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   className="input input-bordered"
                   value={skuForm.hsnCode}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, hsnCode: event.target.value }))
+                    editSkuForm((current) => ({ ...current, hsnCode: event.target.value }))
                   }
                 />
               </label>
               <label className="form-control w-full">
                 <div className="label"><span className="label-text">GST rate (%)</span></div>
                 <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-bordered"
                   value={skuForm.gstRate}
                   onChange={(event) =>
-                    setSkuForm((current) => ({
+                    editSkuForm((current) => ({
                       ...current,
-                      gstRate: Number(event.target.value || 0),
+                      gstRate: event.target.value,
                     }))
                   }
                 />
@@ -1032,15 +1259,14 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
               <label className="form-control w-full">
                 <div className="label"><span className="label-text">Product lead time override (days)</span></div>
                 <input
-                  type="number"
-                  min="0"
-                  step="1"
+                  type="text"
+                  inputMode="numeric"
                   className="input input-bordered"
                   value={skuForm.leadTimeDays}
                   onChange={(event) =>
-                    setSkuForm((current) => ({
+                    editSkuForm((current) => ({
                       ...current,
-                      leadTimeDays: Number(event.target.value || 0),
+                      leadTimeDays: event.target.value,
                     }))
                   }
                 />
@@ -1057,7 +1283,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   value={skuForm.packLabel}
                   placeholder="Starter pack, party pack, gift box"
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, packLabel: event.target.value }))
+                    editSkuForm((current) => ({ ...current, packLabel: event.target.value }))
                   }
                 />
               </label>
@@ -1080,11 +1306,11 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                       type="file"
                       className="file-input file-input-bordered w-full"
                       accept="image/jpeg,image/png,image/webp,image/gif"
-                      disabled={isUploadingImage || isSaving || isDeleting}
+                      disabled={isUploadingImage || isSavingInventory}
                       onChange={onUploadImage}
                     />
                     <p className="text-xs opacity-70">
-                      Upload JPG, PNG, WebP, or GIF images up to 5 MB. Save the product after upload.
+                      Upload JPG, PNG, WebP, or GIF images up to 5 MB.
                     </p>
                     <label className="form-control">
                       <div className="label">
@@ -1095,7 +1321,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         value={skuForm.imageUrl}
                         placeholder="Upload an image or paste an image URL"
                         onChange={(event) =>
-                          setSkuForm((current) => ({ ...current, imageUrl: event.target.value }))
+                          editSkuForm((current) => ({ ...current, imageUrl: event.target.value }))
                         }
                       />
                     </label>
@@ -1113,7 +1339,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   value={skuForm.shortDescription}
                   maxLength={240}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, shortDescription: event.target.value }))
+                    editSkuForm((current) => ({ ...current, shortDescription: event.target.value }))
                   }
                 />
                 <div className="label">
@@ -1129,7 +1355,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   rows={3}
                   value={skuForm.ingredientsLabel}
                   maxLength={1000}
-                  onChange={(event) => setSkuForm((current) => ({ ...current, ingredientsLabel: event.target.value }))}
+                  onChange={(event) => editSkuForm((current) => ({ ...current, ingredientsLabel: event.target.value }))}
                 />
                 <span className="label label-text-alt">Enter the published ingredient list customers should see, including allergens where applicable.</span>
               </label>
@@ -1141,7 +1367,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   value={skuForm.benefits}
                   maxLength={500}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, benefits: event.target.value }))
+                    editSkuForm((current) => ({ ...current, benefits: event.target.value }))
                   }
                 />
               </label>
@@ -1152,23 +1378,29 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   rows={3}
                   value={skuForm.notes}
                   onChange={(event) =>
-                    setSkuForm((current) => ({ ...current, notes: event.target.value }))
+                    editSkuForm((current) => ({ ...current, notes: event.target.value }))
                   }
                 />
               </label>
-            </div>
+            </fieldset>
 
             <div className="mt-4 card-actions justify-between">
-              <button type="submit" className="btn btn-primary" disabled={isSaving || isDeleting}>
-                {isSaving ? "Saving..." : "Save product"}
-              </button>
+              {skuForm.id ? (
+                <p role="status" className="text-xs opacity-70">
+                  {skuSaveStatus?.saving ? "Saving…" : skuSaveStatus?.error ? "Changes pending" : "Changes save automatically."}
+                </p>
+              ) : (
+                <button type="submit" className="btn btn-primary" disabled={!canChangeProduct}>
+                  {isCreating ? "Creating…" : "Create product"}
+                </button>
+              )}
               <div className="flex items-center gap-2">
                 {skuForm.id && (
                   <button
                     type="button"
                     className="btn btn-outline btn-error"
                     onClick={onDelete}
-                    disabled={isSaving || isDeleting}
+                    disabled={!canChangeProduct || skuSaveStatus?.saving}
                   >
                     {isDeleting ? "Deleting..." : "Delete product"}
                   </button>

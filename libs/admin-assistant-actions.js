@@ -1,4 +1,5 @@
 import { syncCollatoKnowledgeDocument } from "@/libs/collato-knowledge";
+import { notifyAdminsOfPlacedOrder } from "@/libs/admin-order-notifications";
 import { calculateSmallCartFee } from "@/libs/cart-fee";
 import {
   isRecurringOrderPlanPaymentConfirmed,
@@ -371,6 +372,7 @@ const createManualOrder = async (proposal, context = {}) => {
     commitImmediately: paymentHandling !== "collect_later",
     actor: { actorType: "admin", actorEmail: context.adminEmail || "" },
   });
+  const adminNotificationSent = await notifyAdminsOfPlacedOrder({ orderPlan });
   await recalculateSubscriptionRouteSnapshots().catch((error) =>
     console.error("Assistant manual order route refresh failed", error)
   );
@@ -389,6 +391,7 @@ const createManualOrder = async (proposal, context = {}) => {
     total: orderPlan.total,
     currency: orderPlan.currency,
     notificationSent: false,
+    adminNotificationSent,
   };
 };
 

@@ -229,6 +229,7 @@ test("creation uses a single Razorpay order and preserves the weekly delivery co
 
 test("payment callback rejects wrong orders and uncaptured payments, then confirms prepaid fulfillment", async () => {
   let committed = 0;
+  let adminNotifications = 0;
   let captured = false;
   let callbackOrder = "wrong_order";
   const order = { id: "id", mode: "recurring", paymentType: "one_time", total: 2210, currency: "INR", status: "payment_pending", payment: { orderId: "order_123", status: "order_created" }, notifications: { confirmationEmailSentAt: new Date(), adminOrderEmailSentAt: new Date() }, save: async () => {} };
@@ -239,6 +240,11 @@ test("payment callback rejects wrong orders and uncaptured payments, then confir
     extractRazorpayPaymentResult: () => ({ orderId: callbackOrder, paymentId: "pay_123", signature: "sig" }), verifyRazorpayPaymentSignature: () => true,
     verifyRazorpayPaymentWithApi: async () => ({ ok: true, payment: { order_id: "order_123", status: captured ? "captured" : "authorized" } }),
     getRazorpayPaymentVerificationError: () => "Payment is not captured.",
+    notifyAdminsOfPlacedOrder: async ({ orderPlan }) => {
+      assert.equal(orderPlan.payment.status, "paid");
+      assert.equal(orderPlan.payment.amount, 2210);
+      adminNotifications++;
+    },
     commitPaidOrderInventory: async () => { committed++; return order; }, recalculateSubscriptionRouteSnapshots: async () => {}, syncCollatoKnowledgeDocument: async () => {},
   };
   const { PATCH } = loadWithDependencies("../app/api/order-plan/payment/route.js", deps, ["PATCH"]);
@@ -247,10 +253,71 @@ test("payment callback rejects wrong orders and uncaptured payments, then confir
   callbackOrder = "order_123";
   assert.equal((await PATCH(request)).status, 400);
   assert.equal(committed, 0);
+  assert.equal(adminNotifications, 0);
   captured = true;
-  assert.equal((await PATCH(request)).status, 200);
+  const result = await PATCH(request);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.confirmationEmailSent, true);
   assert.equal(order.payment.status, "paid");
   assert.equal(order.status, "active");
   assert.equal(committed, 1);
+  assert.equal(adminNotifications, 1);
   assert.equal((await PATCH(request)).status, 200);
+  assert.equal(adminNotifications, 2);
 });
+
+for (const outcome of ["sent", "failed", "skipped", "missing recipient"]) {
+  test(`one-time payment reports confirmation email status (${outcome})`, async (t) => {
+    if (outcome === "failed") t.mock.method(console, "error", () => {});
+
+    const order = {
+      id: "id",
+      mode: "one_time",
+      paymentType: "one_time",
+      total: 650,
+      status: "payment_pending",
+      email: outcome === "missing recipient" ? "" : "test@example.com",
+      payment: { orderId: "order_123", status: "order_created" },
+      notifications: { adminOrderEmailSentAt: new Date() },
+      save: async () => {},
+    };
+    let emailAttempts = 0;
+    const deps = {
+      NextResponse: { json: (body, options = {}) => ({ body, status: options.status || 200 }) },
+      connectMongo: async () => {},
+      Sku: { find: () => ({ select: () => ({ lean: async () => [] }) }) },
+      buildSeasonalCutoffMapFromCatalog: () => new Map(),
+      verifySignedCheckoutToken: () => ({ kind: "order_plan_one_time", orderPlanId: "id", razorpayOrderId: "order_123" }),
+      OrderPlan: { findById: async () => order },
+      extractRazorpayPaymentResult: () => ({ orderId: "order_123", paymentId: "pay_123", signature: "sig" }),
+      verifyRazorpayPaymentSignature: () => true,
+      notifyAdminsOfPlacedOrder: async () => {},
+      commitPaidOrderInventory: async () => ({
+        ...order,
+        notifications: { ...order.notifications },
+        inventory: { status: "committed" },
+      }),
+      sendOrderPlanConfirmationEmail: async () => {
+        emailAttempts++;
+        if (outcome === "failed") throw new Error("Email provider unavailable");
+        return { status: outcome };
+      },
+      recalculateSubscriptionRouteSnapshots: async () => {},
+      syncCollatoKnowledgeDocument: async () => {},
+    };
+    const { PATCH } = loadWithDependencies("../app/api/order-plan/payment/route.js", deps, ["PATCH"]);
+    const request = { json: async () => ({ checkoutToken: "token" }) };
+
+    const result = await PATCH(request);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.orderPlan.inventory.status, "committed");
+    assert.equal(result.body.orderPlan.payment.amount, 650);
+    assert.equal(result.body.confirmationEmailSent, outcome === "sent");
+    assert.equal(Boolean(order.notifications.confirmationEmailSentAt), outcome === "sent");
+
+    const retry = await PATCH(request);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.confirmationEmailSent, outcome === "sent");
+    assert.equal(emailAttempts, outcome === "missing recipient" ? 0 : 1);
+  });
+}

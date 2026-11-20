@@ -7,6 +7,7 @@ import Sku from "@/models/Sku";
 import InventoryBatch from "@/models/InventoryBatch";
 import SubscriptionCombo from "@/models/SubscriptionCombo";
 import { normalizeSkuMaximumOrderQuantity, normalizeSkuPublicMetadata } from "@/libs/sku-catalog";
+import { normalizeSkuEditorNumbers } from "@/libs/sku-editor-numbers";
 import {
   removeCollatoKnowledgeDocument,
   syncCollatoKnowledgeDocument,
@@ -52,6 +53,32 @@ const normalizeSkuUpdatePayload = (body = {}) => ({
   recurringCutoffDate: normalizeRecurringCutoffDate(body.recurringCutoffDate),
 });
 
+const normalizeSkuPatchPayload = (body) => {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new RangeError("Provide the product fields to update.");
+  }
+
+  const validated = { ...body, ...normalizeSkuEditorNumbers(body) };
+  if (typeof body.maximumOrderQuantity === "string") {
+    validated.maximumOrderQuantity = body.maximumOrderQuantity.trim();
+  }
+
+  const payload = Object.fromEntries(
+    Object.entries(normalizeSkuUpdatePayload(validated)).filter(([field]) =>
+      Object.hasOwn(body, field) || (field === "skuType" && Object.hasOwn(body, "isSeasonal"))
+    )
+  );
+  if (Object.hasOwn(body, "inventoryBatchPrefix")) {
+    const symbol = typeof body.inventoryBatchPrefix === "string" ? body.inventoryBatchPrefix.trim().toUpperCase() : null;
+    if (symbol === null || (symbol && !/^[A-Z0-9]{4}$/.test(symbol))) {
+      throw new RangeError("SKU symbol must contain four letters or digits, or be left blank.");
+    }
+    payload.inventoryBatchPrefix = symbol;
+  }
+  if (!Object.keys(payload).length) throw new RangeError("Provide at least one product field to update.");
+  return payload;
+};
+
 export async function GET(_req, { params }) {
   const { error } = await getAdminSession();
 
@@ -70,7 +97,7 @@ export async function GET(_req, { params }) {
   return NextResponse.json({ sku });
 }
 
-export async function PUT(req, { params }) {
+const saveSku = async (req, { params }, normalizePayload) => {
   const { error } = await getAdminSession();
 
   if (error) {
@@ -80,9 +107,9 @@ export async function PUT(req, { params }) {
   await connectMongo();
 
   try {
-    const payload = normalizeSkuUpdatePayload(await req.json());
+    const payload = normalizePayload(await req.json());
 
-    if (!payload.name) {
+    if (Object.hasOwn(payload, "name") && !payload.name) {
       return NextResponse.json({ error: "SKU name is required." }, { status: 400 });
     }
 
@@ -107,10 +134,14 @@ export async function PUT(req, { params }) {
     console.error(e);
     return NextResponse.json({ error: e.message }, { status: 500 });
   }
+};
+
+export async function PUT(req, context) {
+  return saveSku(req, context, normalizeSkuUpdatePayload);
 }
 
-export async function PATCH(req, { params }) {
-  return PUT(req, { params });
+export async function PATCH(req, context) {
+  return saveSku(req, context, normalizeSkuPatchPayload);
 }
 
 export async function DELETE(_req, { params }) {
