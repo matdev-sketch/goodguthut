@@ -59,7 +59,10 @@ export default async function HomePage() {
               {productionVideoUrl && <a href={productionVideoUrl} className="underline">Watch our process</a>}
             </div>
           </div>
-          <ShopFAQ minimumSubscriptionQuantity={context.recurringMinTotalQuantity} />
+          <ShopFAQ
+            minimumSubscriptionQuantity={context.recurringMinTotalQuantity}
+            deliveryDaysOfWeek={context.deliveryDaysOfWeek}
+          />
         </section>
         {testimonials.length > 0 && (
           <section aria-labelledby="shop-testimonials" className="border-t border-[#dedfd3] py-10">

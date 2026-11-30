@@ -58,7 +58,8 @@ export default async function SubscriptionEditRoute({ searchParams }) {
             Use this secure link to make changes to your plan without creating an account.
           </p>
           <p className="mt-3 text-sm text-[#53675d]">
-            Subscription deliveries currently go out on {formatDeliveryDaysOfWeek(deliveryDaysOfWeek)}, and new starts need at least {formatMinimumLeadDays(minimumLeadDays)} notice.
+            {deliveryDaysOfWeek.length > 0 && `First deliveries for new subscriptions are scheduled ${formatDeliveryDaysOfWeek(deliveryDaysOfWeek)}. `}
+            New subscriptions need at least {formatMinimumLeadDays(minimumLeadDays)} notice.
           </p>
         </div>
 

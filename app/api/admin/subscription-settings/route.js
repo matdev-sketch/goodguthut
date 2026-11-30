@@ -59,6 +59,7 @@ export async function PUT(req) {
     const body = await req.json();
     const settings = await getSubscriptionSettings();
     settings.deliveryDaysOfWeek = sanitizeDeliveryDaysOfWeek(body.deliveryDaysOfWeek);
+    settings.weekdayDeliveryScheduleMigrated = true;
     settings.minimumLeadDays = sanitizeMinimumLeadDays(body.minimumLeadDays);
     settings.recurringMinTotalQuantity = sanitizeRecurringMinTotalQuantity(
       body.recurringMinTotalQuantity

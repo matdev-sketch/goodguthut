@@ -8,6 +8,14 @@ export const SUBSCRIPTION_WEEKDAY_OPTIONS = [
   { value: "sunday", label: "Sunday" },
 ];
 
+export const DEFAULT_DELIVERY_DAYS_OF_WEEK = Object.freeze([
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+]);
+
 const WEEKDAY_SET = new Set(SUBSCRIPTION_WEEKDAY_OPTIONS.map((item) => item.value));
 
 export const sanitizeDeliveryDaysOfWeek = (days = []) => {
@@ -27,7 +35,16 @@ export const sanitizeDeliveryDaysOfWeek = (days = []) => {
 };
 
 export const formatDeliveryDaysOfWeek = (days = []) => {
-  const labels = sanitizeDeliveryDaysOfWeek(days)
+  const deliveryDays = sanitizeDeliveryDaysOfWeek(days);
+
+  if (
+    deliveryDays.length === DEFAULT_DELIVERY_DAYS_OF_WEEK.length &&
+    DEFAULT_DELIVERY_DAYS_OF_WEEK.every((day) => deliveryDays.includes(day))
+  ) {
+    return "Monday through Friday";
+  }
+
+  const labels = deliveryDays
     .map((day) => SUBSCRIPTION_WEEKDAY_OPTIONS.find((option) => option.value === day)?.label || day);
 
   if (labels.length === 0) {

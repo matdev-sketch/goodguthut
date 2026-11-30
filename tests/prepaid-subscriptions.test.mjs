@@ -7,6 +7,7 @@ const importSource = (path) => import(`data:text/javascript;base64,${Buffer.from
 const pricing = await importSource("../libs/prepaid-subscriptions.js");
 const subscriptions = await importSource("../libs/subscriptions.js");
 const delivery = await importSource("../libs/order-delivery.js");
+const deliveryDays = await importSource("../libs/subscription-delivery-days.js");
 const quantities = await importSource("../libs/order-quantity.js");
 const catalog = [80, 100, 120].map((unitPrice, index) => ({ sku: `KANJI-${index}`, name: `Kanji ${index}`, category: "kanji", status: "active", unitPrice }));
 const mixed = catalog.map((item) => ({ ...item, quantity: 2 }));
@@ -92,16 +93,22 @@ const loadWithDependencies = (path, dependencies, exports) => {
 };
 
 test("request uses trusted SKU prices, preserves weekly items, and charges entire plan", async () => {
-  const body = { name: "Test Customer", email: "test@example.com", phone: "9999999999", address: "Test address", cadence: "weekly", durationWeeks: 4, discountCode: "TRAYA", startDate: "2026-10-09", items: mixed.map((item) => ({ ...item, unitPrice: 1 })) };
+  const body = { name: "Test Customer", email: "test@example.com", phone: "9999999999", address: "Test address", cadence: "weekly", durationWeeks: 4, discountCode: "TRAYA", startDate: "2026-10-08", items: mixed.map((item) => ({ ...item, unitPrice: 1 })) };
+  const schedule = loadWithDependencies("../libs/subscription-schedule.js", deliveryDays, [
+    "getDefaultSubscriptionStartDate", "getNextSubscriptionDeliveryDate", "isValidSubscriptionStartDate",
+    "listAvailableSubscriptionStartDates", "listPlannedSubscriptionDeliveryDates", "sanitizeMinimumLeadDays",
+  ]);
+  const now = new Date("2026-10-04T06:30:00Z");
+  const settings = { deliveryDaysOfWeek: deliveryDays.DEFAULT_DELIVERY_DAYS_OF_WEEK, minimumLeadDays: 0 };
   const deps = {
-    ...pricing, ...subscriptions, ...delivery, ...quantities, connectMongo: async () => {},
+    ...pricing, ...subscriptions, ...delivery, ...deliveryDays, ...schedule, ...quantities, connectMongo: async () => {},
     listSkuCatalog: async () => catalog, listSubscriptionCombos: async () => [], hydrateSubscriptionCombo: (item) => item,
-    getSubscriptionSettings: async () => ({ deliveryDaysOfWeek: ["friday"], minimumLeadDays: 0 }), getSettingsCategoryLeadTimes: () => ({}),
+    getSubscriptionSettings: async () => settings, getSettingsCategoryLeadTimes: () => ({}),
     getEffectiveSkuLeadTimeDays: () => 0, getSkuMap: (items) => new Map(items.map((item) => [item.sku, item])),
     PreorderWindow: { findOne: () => ({ sort: async () => null }) }, getActiveWindowFilter: () => ({}),
-    sanitizeDeliveryDaysOfWeek: (value) => value || [], sanitizeMinimumLeadDays: (value) => value || 0,
-    listAvailableSubscriptionStartDates: () => [], getDefaultSubscriptionStartDate: () => "2026-10-09", isValidSubscriptionStartDate: () => true,
-    getNextSubscriptionDeliveryDate: ({ startDate }) => startDate, listPlannedSubscriptionDeliveryDates: ({ totalCount }) => Array.from({ length: totalCount }, (_, i) => `2026-10-${9 + i * 7}`),
+    listAvailableSubscriptionStartDates: (params) => schedule.listAvailableSubscriptionStartDates({ ...params, now }),
+    getDefaultSubscriptionStartDate: (params) => schedule.getDefaultSubscriptionStartDate({ ...params, now }),
+    isValidSubscriptionStartDate: (params) => schedule.isValidSubscriptionStartDate({ ...params, now }),
     buildSeasonalCutoffMapFromCatalog: () => new Map(), getSeasonalCoverageError: () => "",
     calculateDeliveryQuote: async () => { throw new Error("Unexpected delivery call"); }, getPlaceDetails: async () => ({}),
     ...Object.fromEntries(["Address", "Email", "Name", "Phone", "SessionToken"].flatMap((key) => [[`normalize${key}`, (value) => value], [`isValid${key}`, () => true]])), isValidPlaceId: () => true,
@@ -113,6 +120,13 @@ test("request uses trusted SKU prices, preserves weekly items, and charges entir
   assert.equal(result.subtotal, 2400);
   assert.equal(result.totalQuantity, 6);
   assert.deepEqual(result.items.map((item) => item.unitPrice), [80, 100, 120]);
+  assert.equal(result.firstDeliveryDate, "2026-10-05");
+  assert.equal(result.nextDeliveryDate, "2026-10-05");
+  const manual = await buildSubscriptionRequest(body, { prepaid: true, allowRequestedDeliveryDate: true });
+  assert.equal(manual.firstDeliveryDate, "2026-10-08");
+  await assert.rejects(buildSubscriptionRequest({ ...body, startDate: "2026-10-10" }, {
+    prepaid: true, allowRequestedDeliveryDate: true,
+  }), /Choose a valid first delivery date/);
   const customMix = await buildSubscriptionRequest({
     ...body,
     discountCode: "",
@@ -144,7 +158,7 @@ test("request uses trusted SKU prices, preserves weekly items, and charges entir
 
   const { buildSubscriptionRequest: buildWithThreeBottleMinimum } = loadWithDependencies("../libs/subscription-request.js", {
     ...deps,
-    getSubscriptionSettings: async () => ({ deliveryDaysOfWeek: ["friday"], minimumLeadDays: 0, recurringMinTotalQuantity: 3 }),
+    getSubscriptionSettings: async () => ({ ...settings, recurringMinTotalQuantity: 3 }),
   }, ["buildSubscriptionRequest"]);
   const three = await buildWithThreeBottleMinimum({ ...body, items: [{ sku: catalog[0].sku, quantity: 3 }] }, { prepaid: true });
   assert.equal(three.totalQuantity, 3);

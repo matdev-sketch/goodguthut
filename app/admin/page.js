@@ -92,8 +92,8 @@ export default async function AdminPage() {
 
         <AdminSettingsAccordion>
           <AdminSettingsAccordionItem
-            title="Subscription delivery days"
-            description="Choose delivery weekdays, category lead times, and recurring minimums."
+            title="Delivery schedule"
+            description="Choose delivery days and lead times for one-time orders and subscriptions, and set the weekly subscription minimum."
             badges={[
               formatDeliveryDaysOfWeek(deliveryDaysOfWeek),
               `${formatMinimumLeadDays(minimumLeadDays)} notice`,

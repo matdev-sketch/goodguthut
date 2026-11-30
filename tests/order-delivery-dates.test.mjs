@@ -9,11 +9,12 @@ const load = (path, dependencies, exports) => {
   return new Function(...Object.keys(dependencies), `${source}\nreturn { ${exports.join(", ")} };`)(...Object.values(dependencies));
 };
 const { getOrderMinimumLeadDays } = load("../libs/order-delivery.js", {}, ["getOrderMinimumLeadDays"]);
-const schedule = load("../libs/subscription-schedule.js", { sanitizeDeliveryDaysOfWeek: (days) => days }, ["getDefaultSubscriptionStartDate", "isValidSubscriptionStartDate", "listAvailableSubscriptionStartDates", "parseDateKeyToIstDate"]);
+const deliveryDays = load("../libs/subscription-delivery-days.js", {}, ["DEFAULT_DELIVERY_DAYS_OF_WEEK", "sanitizeDeliveryDaysOfWeek"]);
+const schedule = load("../libs/subscription-schedule.js", deliveryDays, ["getDefaultSubscriptionStartDate", "isValidSubscriptionStartDate", "listAvailableSubscriptionStartDates", "parseDateKeyToIstDate"]);
 const quantities = load("../libs/order-quantity.js", {}, ["getSkuMaximumOrderQuantity", "getSkuOrderQuantityLimit"]);
 const { sanitizeSubscriptionItems } = load("../libs/subscription-request.js", {}, ["sanitizeSubscriptionItems"]);
 const { calculateSmallCartFee } = load("../libs/cart-fee.js", {}, ["calculateSmallCartFee"]);
-const now = new Date("2026-11-12T04:30:00Z");
+const now = new Date("2026-11-13T04:30:00Z");
 const catalog = [{ sku: "PICKLE", name: "Pickle", status: "active", unitPrice: 200,
   effectiveLeadTimeDays: 7, inventoryTrackingEnabled: true, inventoryAvailable: 10 }];
 
@@ -35,7 +36,7 @@ const requestFixture = (skuCatalog = catalog) => {
     getOrderMinimumLeadDays,
     getDefaultSubscriptionStartDate: (params) => schedule.getDefaultSubscriptionStartDate({ ...params, now }),
     isValidSubscriptionStartDate: (params) => schedule.isValidSubscriptionStartDate({ ...params, now }),
-    getSubscriptionSetupContext: async () => ({ skuCatalog, comboCatalog: [], pickupAddress: "", deliveryBands: [], deliveryDaysOfWeek: ["friday"], minimumLeadDays: 3, currency: "INR" }),
+    getSubscriptionSetupContext: async () => ({ skuCatalog, comboCatalog: [], pickupAddress: "", deliveryBands: [], deliveryDaysOfWeek: deliveryDays.DEFAULT_DELIVERY_DAYS_OF_WEEK, minimumLeadDays: 3, currency: "INR" }),
     getSkuMap: (items) => new Map(items.map((item) => [item.sku, item])),
     sanitizeSubscriptionItems,
     buildSubscriptionRequest: async () => { throw new Error("Unexpected subscription request"); },
@@ -51,18 +52,20 @@ const body = { mode: "one_time", name: "Customer", email: "customer@example.com"
 test("one-time orders use trusted prices and automatically select the earliest eligible run", async () => {
   const { buildOrderPlanRequest } = requestFixture();
   const result = await buildOrderPlanRequest({ ...body, startDate: "2026-11-27", minimumLeadDays: 0 });
-  assert.equal(result.startDate, "2026-11-20");
-  assert.equal(result.firstDeliveryDate, "2026-11-20");
-  assert.equal(result.nextDeliveryDate, "2026-11-20");
+  assert.equal(result.startDate, "2026-11-23");
+  assert.equal(result.firstDeliveryDate, "2026-11-23");
+  assert.equal(result.nextDeliveryDate, "2026-11-23");
   assert.equal(result.minimumLeadDays, 7);
   assert.equal(result.subtotal, 400);
-  const admin = await buildOrderPlanRequest({ ...body, startDate: "2026-11-27" }, { allowRequestedDeliveryDate: true });
-  assert.equal(admin.startDate, "2026-11-27");
 });
 
-test("admin-selected delivery dates still reject dates outside allowed delivery runs", async () => {
+test("admin orders accept any eligible weekday and reject weekends, missed cutoffs and invalid dates", async () => {
   const { buildOrderPlanRequest } = requestFixture();
-  for (const startDate of ["2026-11-13", "2026-11-21", "2026-11-31", "2026-12-18", "yesterday"]) {
+  for (const startDate of ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"]) {
+    const order = await buildOrderPlanRequest({ ...body, startDate }, { allowRequestedDeliveryDate: true });
+    assert.equal(order.startDate, startDate);
+  }
+  for (const startDate of ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-31", "2026-12-18", "yesterday"]) {
     await assert.rejects(buildOrderPlanRequest({ ...body, startDate }, { allowRequestedDeliveryDate: true }), /Choose a valid delivery date/);
   }
 });

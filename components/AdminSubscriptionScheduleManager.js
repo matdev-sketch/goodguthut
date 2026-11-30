@@ -137,7 +137,7 @@ export default function AdminSubscriptionScheduleManager({
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Could not save subscription delivery days.");
+        throw new Error(data.error || "Could not save the delivery schedule.");
       }
 
       setDeliveryDaysOfWeek(data.settings?.deliveryDaysOfWeek || []);
@@ -146,9 +146,9 @@ export default function AdminSubscriptionScheduleManager({
         sanitizeRecurringMinTotalQuantity(data.settings?.recurringMinTotalQuantity)
       );
       setCategoryLeadTimes(sanitizeCategoryLeadTimes(data.settings?.categoryLeadTimes));
-      setMessage("Subscription schedule settings updated.");
+      setMessage("Delivery schedule updated.");
     } catch (saveError) {
-      setError(saveError.message || "Could not save subscription schedule settings.");
+      setError(saveError.message || "Could not save the delivery schedule.");
     } finally {
       setIsSaving(false);
     }
@@ -168,9 +168,9 @@ export default function AdminSubscriptionScheduleManager({
       {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Subscription delivery days</h2>
+          <h2 className="text-lg font-semibold">Delivery schedule</h2>
           <p className="text-sm opacity-70">
-            Choose which weekdays subscription deliveries go out and how much notice the team needs before the first one.
+            Choose delivery days and lead times for one-time orders and subscriptions.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
