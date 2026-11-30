@@ -6,9 +6,11 @@ const source = readFileSync(new URL("../app/api/preorder/route.js", import.meta.
   .replace(/import\s+[\s\S]*?from\s+["'][^"']+["'];/g, "")
   .replace("export async function POST", "async function POST");
 
-const fixture = ({ razorpayConfigured = false, bypass = false } = {}) => {
-  const state = { created: [], adminAlerts: [], customerAlerts: [] };
+const fixture = ({ razorpayConfigured = false, bypass = false, storefrontClosed = false } = {}) => {
+  const state = { created: [], adminAlerts: [], customerAlerts: [], checkoutCalls: 0 };
   const dependencies = {
+    storefrontClosed,
+    STOREFRONT_CLOSED_MESSAGE: "Closed till further notice",
     process: { env: { NODE_ENV: "development" } },
     NextResponse: { json: Response.json },
     Preorder: {
@@ -19,6 +21,7 @@ const fixture = ({ razorpayConfigured = false, bypass = false } = {}) => {
       },
     },
     enforceBrowserOrigin: () => null,
+    jsonError: (error, status) => Response.json({ error }, { status }),
     readJsonBody: async () => ({ testBypassPayment: bypass }),
     buildPreorderRequest: async () => ({
       customerName: "Test customer", fulfillmentMethod: "pickup", total: 300, currency: "INR",
@@ -26,7 +29,10 @@ const fixture = ({ razorpayConfigured = false, bypass = false } = {}) => {
     reserveNextOrderNumber: async () => "GGH-PREORDER",
     isRazorpayConfigured: () => razorpayConfigured,
     getRazorpayPublicConfig: () => ({ isConfigured: razorpayConfigured }),
-    createRazorpayOrder: async () => ({ id: "razorpay-order", amount: 30000, currency: "INR" }),
+    createRazorpayOrder: async () => {
+      state.checkoutCalls++;
+      return { id: "razorpay-order", amount: 30000, currency: "INR" };
+    },
     createSignedCheckoutToken: () => "checkout-token",
     notifyAdminsOfPlacedPreorder: async ({ preorder }) => {
       assert.equal(preorder, state.created[0]);
@@ -49,6 +55,17 @@ test("a saved preorder without checkout triggers the admin placement email", asy
   assert.equal((await response.json()).status, "pending");
   assert.deepEqual(state.adminAlerts, ["preorder-id"]);
   assert.deepEqual(state.customerAlerts, []);
+});
+
+test("storefront closure prevents new preorders and checkout sessions", async () => {
+  for (const razorpayConfigured of [false, true]) {
+    const { post, state } = fixture({ storefrontClosed: true, razorpayConfigured });
+    const response = await post();
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "Closed till further notice" });
+    assert.deepEqual(state.created, []);
+    assert.equal(state.checkoutCalls, 0);
+  }
 });
 
 test("starting checkout or bypassing payment in a test does not send an admin email", async () => {

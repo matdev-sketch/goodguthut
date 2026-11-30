@@ -12,6 +12,10 @@ Hey maker 👋 it's Marc from [ShipFast](https://shipfa.st/docs). Let's get your
 
 2. Follow the [Ship In 5 Minutes Tutorial](https://shipfa.st/docs/tutorials/ship-in-5-minutes) to learn the foundation and ship your app quickly ⚡️
 
+## Storefront closure
+
+Set `NEXT_PUBLIC_STOREFRONT_CLOSED=true` and redeploy to show “Closed till further notice” and pause new public orders, including subscriptions. Set it to `false` or remove it and redeploy to reopen. Restart the dev server after changing it locally.
+
 ## Links
 
 - [📚 Documentation](https://shipfa.st/docs)

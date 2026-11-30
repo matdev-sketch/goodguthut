@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getSEOTags } from "@/libs/seo";
+import { storefrontClosed, STOREFRONT_CLOSED_MESSAGE } from "@/libs/storefront-status";
 import { getSubscriptionSetupContext } from "@/libs/subscription-request";
 
 export const dynamic = "force-dynamic";
@@ -38,8 +39,8 @@ export default async function ProductPage({ params }) {
   return (
     <main className="shop-page">
       <div className="shop-page-inner py-8 sm:py-12">
-        <Link href="/#products" className="mb-6 inline-block text-sm font-semibold underline underline-offset-4">
-          ← All ferments
+        <Link href={storefrontClosed ? "/" : "/#products"} className="mb-6 inline-block text-sm font-semibold underline underline-offset-4">
+          {storefrontClosed ? "← Good Gut Hut" : "← All ferments"}
         </Link>
         <article className="grid items-start gap-8 sm:grid-cols-2 sm:gap-12" aria-labelledby="product-title">
           <div className="relative aspect-square overflow-hidden rounded-3xl border border-[#ded9ca] bg-[#f0eadc]">
@@ -70,10 +71,16 @@ export default async function ProductPage({ params }) {
                 <p className="mt-1 whitespace-pre-line leading-7">{product.benefits}</p>
               </div>
             )}
-            {product.inventoryOnly && product.inventoryAvailable <= 0 && <p className="font-semibold">Out of stock</p>}
-            <Link href={`/?sku=${encodeURIComponent(product.sku)}#products`} className="btn btn-primary">
-              Find in shop
-            </Link>
+            {storefrontClosed ? (
+              <p className="font-semibold">{STOREFRONT_CLOSED_MESSAGE}</p>
+            ) : (
+              <>
+                {product.inventoryOnly && product.inventoryAvailable <= 0 && <p className="font-semibold">Out of stock</p>}
+                <Link href={`/?sku=${encodeURIComponent(product.sku)}#products`} className="btn btn-primary">
+                  Find in shop
+                </Link>
+              </>
+            )}
           </div>
         </article>
       </div>

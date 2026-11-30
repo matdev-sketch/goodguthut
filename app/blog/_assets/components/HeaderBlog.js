@@ -7,6 +7,7 @@ import Link from "next/link";
 import Image from "next/image";
 import logo from "@/app/logo.jpg";
 import config from "@/config";
+import { storefrontClosed } from "@/libs/storefront-status";
 import { categories } from "../content";
 
 const links = [
@@ -17,10 +18,11 @@ const links = [
   {
     href: "/#products",
     label: "Products",
+    shopOnly: true,
   },
-];
+].filter((link) => !storefrontClosed || !link.shopOnly);
 
-const cta = (
+const cta = !storefrontClosed && (
   <Link href="/#order-flow" className="btn btn-primary md:btn-sm">
     Order ferments
   </Link>
@@ -281,9 +283,12 @@ const HeaderBlog = () => {
                 <ButtonAccordionCategories />
               </div>
             </div>
-            <div className="divider"></div>
-            {/* Your CTA on small screens */}
-            <div className="flex flex-col">{cta}</div>
+            {cta && (
+              <>
+                <div className="divider"></div>
+                <div className="flex flex-col">{cta}</div>
+              </>
+            )}
           </div>
         </div>
       </div>

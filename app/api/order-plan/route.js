@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import connectMongo from "@/libs/mongoose";
 import { buildOrderPlanRequest } from "@/libs/order-plan-request";
 import { getAdminSessionState } from "@/libs/admin-auth";
+import { storefrontClosed, STOREFRONT_CLOSED_MESSAGE } from "@/libs/storefront-status";
 import { createAdminOrderQrPayment } from "@/libs/admin-order-qr";
 import { notifyAdminsOfPlacedOrder } from "@/libs/admin-order-notifications";
 import { sendOrderPlanConfirmationEmail } from "@/libs/order-plan-notifications";
@@ -102,6 +103,10 @@ export async function POST(req) {
     const isManualAdminOrder = body.manualWithoutPayment === true;
     const isAdminQrPayment = body.paymentMethod === "qr";
     const isAdminOrder = isManualAdminOrder || isAdminQrPayment;
+    if (storefrontClosed && !isAdminOrder) {
+      return jsonError(STOREFRONT_CLOSED_MESSAGE, 503);
+    }
+
     let manualAdminSession = null;
 
     if (isAdminOrder) {

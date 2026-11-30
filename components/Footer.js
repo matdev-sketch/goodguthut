@@ -2,6 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import config from "@/config";
 import logo from "@/app/logo.jpg";
+import { storefrontClosed } from "@/libs/storefront-status";
 
 const Footer = () => {
   return (
@@ -35,12 +36,16 @@ const Footer = () => {
             Links
           </div>
           <div className="mt-4 flex flex-col items-center gap-3 text-sm md:items-start">
-            <Link href="/#lineup" className="transition hover:text-primary">
-              Lineup
-            </Link>
-            <Link href="/#order-flow" className="transition hover:text-primary">
-              Order
-            </Link>
+            {!storefrontClosed && (
+              <>
+                <Link href="/#lineup" className="transition hover:text-primary">
+                  Lineup
+                </Link>
+                <Link href="/#order-flow" className="transition hover:text-primary">
+                  Order
+                </Link>
+              </>
+            )}
             
               <a
                 href={`mailto:hello@goodguthut.com`}

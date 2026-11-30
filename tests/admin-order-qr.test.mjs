@@ -152,10 +152,11 @@ test("payment racing with cancellation wins and remains confirmed", async () => 
   assert.equal(fixture.state.releases, 0);
 });
 
-function creationFixture() {
+function creationFixture({ storefrontClosed = false } = {}) {
   const state = { admin: true, body: { mode: "one_time", paymentMethod: "qr" }, qrCalls: 0, checkoutCalls: 0, notifications: 0, adminNotifications: [], releases: 0 };
   const quote = { mode: "one_time", paymentType: "one_time", currency: "INR", total: 1090, items: [{ productName: "Kanji", quantity: 4 }] };
   const deps = {
+    storefrontClosed, STOREFRONT_CLOSED_MESSAGE: "Closed till further notice",
     NextResponse: { json }, enforceBrowserOrigin: () => null,
     readJsonBody: async () => state.body, jsonError: (error, status) => ({ body: { error }, status }), logAbuseEvent: () => {},
     getAdminSessionState: async () => ({ session: state.admin ? { user: { email: "admin@example.test" } } : null, isAdmin: state.admin }),
@@ -296,6 +297,32 @@ test("public one-time checkout continues to create the original Razorpay checkou
   assert.equal(fixture.state.allowRequestedDeliveryDate, false);
   assert.equal(fixture.state.reservation.orderPayload.source, "landing");
   assert.equal(fixture.state.adminNotifications.length, 0);
+});
+
+test("storefront closure blocks public checkout before quoting or reserving inventory", async () => {
+  const fixture = creationFixture({ storefrontClosed: true });
+  for (const mode of ["one_time", "subscription"]) {
+    fixture.state.body = { mode };
+    const response = await fixture.POST({});
+    assert.equal(response.status, 503);
+    assert.equal(response.body.error, "Closed till further notice");
+  }
+  assert.equal(fixture.state.allowRequestedDeliveryDate, undefined);
+  assert.equal(fixture.state.reservation, undefined);
+  assert.equal(fixture.state.checkoutCalls, 0);
+});
+
+test("storefront closure preserves authenticated manual and QR checkout", async () => {
+  const fixture = creationFixture({ storefrontClosed: true });
+  for (const payment of [{ manualWithoutPayment: true }, { paymentMethod: "qr" }]) {
+    fixture.state.body = { mode: "one_time", ...payment };
+    fixture.state.admin = false;
+    assert.equal((await fixture.POST({})).status, 403);
+    fixture.state.admin = true;
+    const response = await fixture.POST({});
+    assert.equal(response.status, 200);
+    assert.equal(response.body.orderPlan.source, "admin");
+  }
 });
 
 test("a zero-total website order triggers the admin alert without opening checkout", async () => {

@@ -218,6 +218,7 @@ test("creation uses a single Razorpay order and preserves the weekly delivery co
   const quote = { mode: "recurring", paymentType: "one_time", name: "Test", email: "test@example.com", cadence: "weekly", durationWeeks: 4, startDate: "2026-10-09", firstDeliveryDate: "2026-10-09", items: mixed, total: 2210, ...pricing.calculatePrepaidSubscriptionPrice({ weeklySubtotal: 600, durationWeeks: 4, code: "TRAYA" }) };
   const deps = {
     ...subscriptions, ...pricing, NextResponse: { json: (body, options = {}) => ({ body, status: options.status || 200 }) },
+    storefrontClosed: false,
     connectMongo: async () => {}, buildOrderPlanRequest: async () => quote,
     enforceBrowserOrigin: () => null, readJsonBody: async () => ({ mode: "subscription" }), jsonError: (error, status) => ({ error, status }), logAbuseEvent: () => {},
     isRazorpayConfigured: () => true, getRazorpayPublicConfig: () => ({ isConfigured: true }),

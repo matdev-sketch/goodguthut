@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import Preorder from "@/models/Preorder";
 import { notifyAdminsOfPlacedPreorder } from "@/libs/admin-order-notifications";
 import { buildPreorderRequest } from "@/libs/preorder-request";
+import { storefrontClosed, STOREFRONT_CLOSED_MESSAGE } from "@/libs/storefront-status";
 import { sendPreorderConfirmationNotifications } from "@/libs/emailSender";
 import { recalculatePreorderWindowRouteSnapshot } from "@/libs/preorder-route-planner";
 import {
@@ -70,6 +71,10 @@ export async function POST(req) {
 
     if (originError) {
       return originError;
+    }
+
+    if (storefrontClosed) {
+      return jsonError(STOREFRONT_CLOSED_MESSAGE, 503);
     }
 
     const body = await readJsonBody(req, { maxBytes: 24 * 1024 });

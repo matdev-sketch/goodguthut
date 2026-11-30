@@ -2,12 +2,18 @@ import { NextResponse } from "next/server";
 import connectMongo from "@/libs/mongoose";
 import PreorderWindow from "@/models/PreorderWindow";
 import { getActiveWindowFilter } from "@/libs/preorder-windows";
+import { jsonError } from "@/libs/request-protection";
 import { getSkuMap, hydrateWindowWithCatalog, listSkuCatalog } from "@/libs/sku-catalog";
+import { storefrontClosed, STOREFRONT_CLOSED_MESSAGE } from "@/libs/storefront-status";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function GET() {
+  if (storefrontClosed) {
+    return jsonError(STOREFRONT_CLOSED_MESSAGE, 503);
+  }
+
   try {
     await connectMongo();
     const skuCatalog = await listSkuCatalog();

@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import config from "@/config";
 import logo from "@/app/logo.jpg";
+import { storefrontClosed } from "@/libs/storefront-status";
 
 const isAdminPath = (pathname = "") => pathname.startsWith("/admin");
 const SUPPORT_PHONE_WHATSAPP = "919916331569";
@@ -15,11 +16,11 @@ const whatsappHref = `https://wa.me/${SUPPORT_PHONE_WHATSAPP}?text=${encodeURICo
 )}`;
 
 const publicLinks = [
-  { href: "/#products", label: "Shop ferments" },
-  { href: "/subscriptions", label: "Subscriptions" },
+  { href: "/#products", label: "Shop ferments", shopOnly: true },
+  { href: "/subscriptions", label: "Subscriptions", shopOnly: true },
   { href: "/#how-it-works", label: "How it works" },
   { href: "/track-order", label: "Track order" },
-];
+].filter((link) => !storefrontClosed || !link.shopOnly);
 
 export default function SiteChrome({ children }) {
   const pathname = usePathname();
@@ -83,9 +84,11 @@ export default function SiteChrome({ children }) {
             >
               WhatsApp
             </a>
-            <Link href="/#order-flow" className="btn btn-sm btn-primary min-h-11">
-              Your bag
-            </Link>
+            {!storefrontClosed && (
+              <Link href="/#order-flow" className="btn btn-sm btn-primary min-h-11">
+                Your bag
+              </Link>
+            )}
             {showAdminLink && (
               <Link
                 href="/admin"
@@ -105,9 +108,11 @@ export default function SiteChrome({ children }) {
             )}
           </div>
 
-          <Link href="/#order-flow" className="ml-auto flex min-h-11 items-center px-2 text-sm font-semibold text-primary md:hidden" onClick={closeMenu}>
-            Bag
-          </Link>
+          {!storefrontClosed && (
+            <Link href="/#order-flow" className="ml-auto flex min-h-11 items-center px-2 text-sm font-semibold text-primary md:hidden" onClick={closeMenu}>
+              Bag
+            </Link>
+          )}
           <button
             ref={menuButtonRef}
             type="button"
@@ -137,9 +142,11 @@ export default function SiteChrome({ children }) {
               >
                 WhatsApp
               </a>
-              <Link href="/#order-flow" className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
-                Your bag
-              </Link>
+              {!storefrontClosed && (
+                <Link href="/#order-flow" className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
+                  Your bag
+                </Link>
+              )}
               {showAdminLink && (
                 <Link href="/admin" className="flex min-h-11 items-center rounded-lg px-3 py-2 hover:bg-[#f8f4ea]" onClick={closeMenu}>
                   Admin
@@ -192,9 +199,11 @@ export default function SiteChrome({ children }) {
               Links
             </div>
             <div className="mt-4 flex flex-col items-center gap-3 text-sm md:items-start">
-              <Link href="/#products" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
-                Products
-              </Link>
+              {!storefrontClosed && (
+                <Link href="/#products" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
+                  Products
+                </Link>
+              )}
               <Link href="/#how-it-works" className="inline-flex min-h-11 items-center px-2 transition hover:text-primary md:min-h-0 md:px-0">
                 How it works
               </Link>
