@@ -23,7 +23,7 @@ export const buildOrderPlanConfirmation = (orderPlan) => {
   const firstDelivery = formatSubscriptionDate(orderPlan.firstDeliveryDate || orderPlan.startDate);
   const delivery = isRecurring && firstDelivery
     ? `Your first delivery is scheduled for ${firstDelivery}.`
-    : "Estimated delivery in 4–5 working days.";
+    : "Estimated delivery in 1–2 working days.";
   const items = (orderPlan.items || [])
     .filter((item) => Number(item?.quantity) > 0)
     .map((item) => `${item.productName || item.sku} × ${item.quantity}`);
