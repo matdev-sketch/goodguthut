@@ -27,7 +27,7 @@ import { calculateSmallCartFee, SMALL_CART_FEE_MAX_QTY } from "@/libs/cart-fee";
 
 const STOREFRONT_BAG_KEY = "ggh-storefront-bag";
 const LOCKED_SUBSCRIPTION_CADENCE = "weekly";
-const ONE_TIME_DELIVERY_ESTIMATE = "4–5 working days";
+const ONE_TIME_DELIVERY_ESTIMATE = "1–2 working days";
 const getScrollBehavior = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 const normalizeDiscountCode = (value = "") => String(value).trim().toUpperCase().replace(/\s+/g, "");
 
