@@ -36,7 +36,7 @@ test("confirmation has a paid receipt only when payment was collected", () => {
     const confirmation = buildOrderPlanConfirmation({ ...order, ...flags });
     for (const body of [confirmation.text, confirmation.html]) {
       assert.match(body, /What's in your bag/);
-      assert.match(body, /4–5 working days/);
+      assert.match(body, /1–2 working days/);
       assert.doesNotMatch(body, /\bPaid\b|INR|small cart fee/i);
     }
   }
