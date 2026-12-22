@@ -9,7 +9,7 @@ import {
   MAX_SKU_ORDER_QUANTITY,
 } from "@/libs/order-quantity";
 import { normalizeSkuEditorNumbers } from "@/libs/sku-editor-numbers";
-import { getDateKeyInIndia, parseDateKeyToIstDate } from "@/libs/subscription-schedule";
+import { addDaysToDateKey, getDateKeyInIndia, parseDateKeyToIstDate } from "@/libs/subscription-schedule";
 
 const createEmptySkuForm = () => ({
   id: "",
@@ -52,6 +52,7 @@ const CATEGORY_OPTIONS = [
 ];
 
 const SKU_AUTOSAVE_DELAY_MS = 500;
+const DEFAULT_DISCARD_AFTER_DAYS = 14;
 const SKU_EDITABLE_FIELDS = [
   "name", "notes", "category", "imageUrl", "shortDescription", "ingredientsLabel",
   "benefits", "leadTimeDays", "displayOrder", "packLabel", "unitPrice", "hsnCode",
@@ -66,7 +67,8 @@ const INVENTORY_SUCCESS_MESSAGES = {
   enable: "Inventory tracking enabled.",
   add_batch: "Batch added to inventory.",
   batch_existing_stock: "Existing stock recorded as a dated batch.",
-  date_batch: "Production date verified.",
+  date_batch: "Batch dates verified.",
+  update_discard_date: "Discard date updated.",
   rename_batch: "Batch number updated.",
   delete_batch: "Batch deleted.",
   enable_inventory_only: "Order stock limit updated.",
@@ -125,6 +127,8 @@ const getDefaultSeasonalCutoffDate = (now = new Date()) => {
   return next.toISOString().slice(0, 10);
 };
 
+const getDefaultDiscardDate = (productionDate) => addDaysToDateKey(productionDate, DEFAULT_DISCARD_AFTER_DAYS);
+
 export default function AdminSkuCatalogManager({ embedded = false }) {
   const [skuCatalog, setSkuCatalog] = useState([]);
   const [skuForm, setSkuForm] = useState(createEmptySkuForm);
@@ -148,7 +152,9 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
   const [inventoryBatchSequence, setInventoryBatchSequence] = useState("");
   const [inventoryBatchQuantity, setInventoryBatchQuantity] = useState("");
   const [inventoryProductionDate, setInventoryProductionDate] = useState(() => getDateKeyInIndia());
+  const [inventoryDiscardDateOverride, setInventoryDiscardDateOverride] = useState(null);
   const [verifiedBatchDates, setVerifiedBatchDates] = useState({});
+  const [batchDiscardDates, setBatchDiscardDates] = useState({});
   const [batchExistingStock, setBatchExistingStock] = useState(false);
   const [batchEdit, setBatchEdit] = useState(null);
   const [batchActionError, setBatchActionError] = useState("");
@@ -173,6 +179,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       ? inventoryProductionDate.slice(2, 7)
       : "";
   const batchCodePrefix = `${batchSymbol || "SKU"}-${batchYearMonth || "YY-MM"}-`;
+  const inventoryDiscardDate = inventoryDiscardDateOverride ?? getDefaultDiscardDate(inventoryProductionDate);
 
   useEffect(() => {
     batchNumberInputRef.current?.focus();
@@ -378,8 +385,10 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryBatchSequence("");
     setInventoryBatchQuantity("");
     setInventoryProductionDate(getDateKeyInIndia());
+    setInventoryDiscardDateOverride(null);
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
+    setBatchDiscardDates({});
     setBatchEdit(null);
     setBatchActionError("");
     setInventoryNote("");
@@ -398,8 +407,10 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     setInventoryBatchSequence("");
     setInventoryBatchQuantity("");
     setInventoryProductionDate(getDateKeyInIndia());
+    setInventoryDiscardDateOverride(null);
     setBatchExistingStock(false);
     setVerifiedBatchDates({});
+    setBatchDiscardDates({});
     setBatchEdit(null);
     setBatchActionError("");
     setInventoryNote("");
@@ -422,17 +433,26 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
     }
 
     const isAddingBatch = action === "add_batch" || action === "batch_existing_stock";
-    const isManagingBatch = action === "rename_batch" || action === "delete_batch";
+    const isVerifyingBatch = action === "date_batch";
+    const isUpdatingDiscardDate = action === "update_discard_date";
+    const isManagingBatch = action === "rename_batch" || action === "delete_batch" || isUpdatingDiscardDate;
     if (isAddingBatch && isBatchSymbolPending) return;
     const enteredSequence = inventoryBatchSequence.trim();
     const batchCode = `${batchCodePrefix}${enteredSequence.padStart(2, "0")}`;
     const batchQuantity = Number(inventoryBatchQuantity);
+    const productionDate = batch ? batch.productionDate || verifiedBatchDates[batch.id] || "" : inventoryProductionDate;
+    const discardDate = batch
+      ? batchDiscardDates[batch.id] ?? (batch.discardDate || getDefaultDiscardDate(productionDate))
+      : inventoryDiscardDate;
+    const hasValidDiscardDate = parseDateKeyToIstDate(discardDate) && discardDate > productionDate;
     if (isAddingBatch) {
       let error = "";
       if (!hasValidBatchSymbol) {
         error = "Enter a four-character SKU symbol using letters or numbers.";
       } else if (!batchYearMonth) {
         error = "Enter a valid production date on or before today.";
+      } else if (!hasValidDiscardDate) {
+        error = "Enter a valid discard date after the production date.";
       } else if (!/^\d{1,2}$/.test(enteredSequence) || !parseInventoryBatchCode(batchCode)) {
         error = "Enter a batch sequence from 01 to 99.";
       } else if (!Number.isSafeInteger(batchQuantity) || batchQuantity < 1) {
@@ -444,6 +464,15 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         toast.error(error, { ...SAVE_TOAST_OPTIONS, duration: 4000 });
         return;
       }
+    }
+
+    if (isVerifyingBatch && (!parseDateKeyToIstDate(productionDate) || productionDate > today)) {
+      setBatchActionError("Enter a valid production date on or before today.");
+      return;
+    }
+    if ((isVerifyingBatch || isUpdatingDiscardDate) && !hasValidDiscardDate) {
+      setBatchActionError("Enter a valid discard date after the production date.");
+      return;
     }
 
     const onHand = Number(inventoryOnHandInput);
@@ -468,11 +497,13 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
           action,
           batchId: batch.id,
           batchCode: nextBatchCode,
+          discardDate: isUpdatingDiscardDate ? discardDate : undefined,
         } : {
           action,
           onHand,
           batchCode: batch?.batchCode || (isAddingBatch ? batchCode : ""),
-          productionDate: batch ? verifiedBatchDates[batch.id] : inventoryProductionDate,
+          productionDate,
+          discardDate: isAddingBatch || isVerifyingBatch ? discardDate : undefined,
           quantity: batchQuantity,
           note: action === "set_on_hand" ? inventoryCorrectionNote : inventoryNote,
         }),
@@ -498,6 +529,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       );
       if (!isManagingBatch) setInventoryNote("");
       if (action === "rename_batch") setBatchEdit(null);
+      if (isVerifyingBatch || isUpdatingDiscardDate || action === "delete_batch") clearBatchDiscardDate(batch.id);
       if (action === "set_on_hand") {
         setInventoryCorrectionNote("");
       }
@@ -505,6 +537,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
         setInventoryBatchSequence("");
         setInventoryBatchQuantity("");
         setInventoryProductionDate(getDateKeyInIndia());
+        setInventoryDiscardDateOverride(null);
         setBatchExistingStock(false);
       }
       toast(
@@ -513,11 +546,25 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
       );
     } catch (inventoryError) {
       const errorMessage = inventoryError.message || "Could not update inventory.";
-      if (isManagingBatch) setBatchActionError(errorMessage);
+      if (isManagingBatch || isVerifyingBatch) setBatchActionError(errorMessage);
       else setError(errorMessage);
     } finally {
       setIsSavingInventory(false);
     }
+  };
+
+  const changeBatchDiscardDate = (id, date) => {
+    setBatchDiscardDates((current) => ({ ...current, [id]: date }));
+    setBatchActionError("");
+  };
+
+  const clearBatchDiscardDate = (id) => {
+    setBatchDiscardDates((current) => {
+      const dates = { ...current };
+      delete dates[id];
+      return dates;
+    });
+    setBatchActionError("");
   };
 
   const startBatchEdit = (batch) => {
@@ -886,7 +933,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                   <div>
                     <div className="font-semibold">Inventory</div>
                     <div className="mt-1 text-xs opacity-70">
-                      Track batches and production dates. Only verified stock up to 10 days old is available.
+                      Verified batches are available until their discard date.
                     </div>
                   </div>
                   <label className="label cursor-pointer gap-3 py-0">
@@ -973,7 +1020,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                         <div className="mt-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
                           {inventoryBatchSummary.legacyUnbatchedOnHand} existing unit
                           {inventoryBatchSummary.legacyUnbatchedOnHand === 1 ? " is" : "s are"}{" "}
-                          unbatched stock and unavailable to order. Use the form below to record a batch once its production date is verified.
+                          unbatched stock and unavailable to order. Use the form below to record a batch with verified production and discard dates.
                         </div>
                       )}
 
@@ -996,6 +1043,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                   const recordExisting = event.target.checked;
                                   setBatchExistingStock(recordExisting);
                                   setInventoryProductionDate(recordExisting ? "" : getDateKeyInIndia());
+                                  setInventoryDiscardDateOverride(null);
                                 }}
                               />
                               <span className="label-text">Record existing unbatched stock without increasing on-hand quantity</span>
@@ -1030,6 +1078,19 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 className="input input-bordered"
                                 disabled={isSavingInventory}
                                 onChange={(event) => setInventoryProductionDate(event.target.value)}
+                              />
+                            </label>
+                            <label className="form-control">
+                              <span className="label label-text">Discard date</span>
+                              <input
+                                type="date"
+                                min={addDaysToDateKey(inventoryProductionDate, 1)}
+                                aria-required="true"
+                                aria-describedby="inventory-discard-date-help"
+                                value={inventoryDiscardDate}
+                                className="input input-bordered"
+                                disabled={isSavingInventory}
+                                onChange={(event) => setInventoryDiscardDateOverride(event.target.value)}
                               />
                             </label>
                             <div className="form-control">
@@ -1079,6 +1140,9 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 onChange={(event) => setInventoryNote(event.target.value)}
                               />
                             </label>
+                            <p id="inventory-discard-date-help" className="self-center text-xs opacity-70">
+                              Defaults to {DEFAULT_DISCARD_AFTER_DAYS} days after production. Stock is unavailable from the discard date.
+                            </p>
                             <button
                               type="button"
                               className="btn btn-primary"
@@ -1159,6 +1223,7 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                 <th>Remaining</th>
                                 <th>Added</th>
                                 <th>Production date</th>
+                                <th>Discard date</th>
                                 <th>Note</th>
                               </tr>
                             </thead>
@@ -1166,6 +1231,10 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                               {inventoryBatches.map((batch) => {
                                 const batchCode = batch.displayBatchCode || formatInventoryBatchCode(batch.batchCode);
                                 const isEditingBatch = editingBatchId === batch.id;
+                                const isVerifyingDates = !batch.productionDate;
+                                const isEditingDiscardDate = Object.hasOwn(batchDiscardDates, batch.id);
+                                const productionDate = batch.productionDate || verifiedBatchDates[batch.id] || "";
+                                const discardDate = batchDiscardDates[batch.id] ?? (batch.discardDate || getDefaultDiscardDate(productionDate));
 
                                 return (
                                   <tr key={batch.id}>
@@ -1222,23 +1291,62 @@ export default function AdminSkuCatalogManager({ embedded = false }) {
                                     <td>{batch.quantityRemaining}</td>
                                     <td>{new Date(batch.createdAt).toLocaleString("en-IN")}</td>
                                     <td>
-                                      {batch.productionDate ? (
-                                        <span>{batch.productionDate}{!batch.ageEligible && " · Outside cutoff"}</span>
-                                      ) : (
-                                        <div className="flex items-center gap-2">
+                                      {isVerifyingDates ? (
+                                        <input
+                                          aria-label={`Production date for ${batchCode}`}
+                                          type="date"
+                                          max={today}
+                                          className="input input-bordered input-xs"
+                                          value={productionDate}
+                                          disabled={isSavingInventory}
+                                          onChange={(event) => setVerifiedBatchDates((current) => ({ ...current, [batch.id]: event.target.value }))}
+                                        />
+                                      ) : batch.productionDate}
+                                    </td>
+                                    <td>
+                                      {isVerifyingDates || isEditingDiscardDate ? (
+                                        <div className="space-y-1">
                                           <input
-                                            aria-label={`Production date for ${batchCode}`}
+                                            aria-label={`Discard date for ${batchCode}`}
                                             type="date"
-                                            max={getDateKeyInIndia()}
+                                            min={addDaysToDateKey(productionDate, 1)}
                                             className="input input-bordered input-xs"
-                                            value={verifiedBatchDates[batch.id] || ""}
-                                            onChange={(event) => setVerifiedBatchDates((current) => ({ ...current, [batch.id]: event.target.value }))}
+                                            value={discardDate}
+                                            disabled={isSavingInventory}
+                                            onChange={(event) => changeBatchDiscardDate(batch.id, event.target.value)}
                                           />
-                                          <button type="button" className="btn btn-xs" disabled={isSavingInventory || !verifiedBatchDates[batch.id]}
-                                            onClick={() => updateInventory("date_batch", batch)}>
-                                            Verify date
-                                          </button>
+                                          <div className="flex gap-1">
+                                            <button
+                                              type="button"
+                                              className="btn btn-primary btn-xs whitespace-nowrap"
+                                              disabled={isSavingInventory || !productionDate || !discardDate}
+                                              onClick={() => updateInventory(isVerifyingDates ? "date_batch" : "update_discard_date", batch)}
+                                            >
+                                              {isVerifyingDates ? "Verify dates" : "Save"}
+                                            </button>
+                                            {!isVerifyingDates && (
+                                              <button type="button" className="btn btn-ghost btn-xs" disabled={isSavingInventory}
+                                                onClick={() => clearBatchDiscardDate(batch.id)}>
+                                                Cancel
+                                              </button>
+                                            )}
+                                          </div>
                                         </div>
+                                      ) : (
+                                        <>
+                                          <div className="whitespace-nowrap">{batch.discardDate || "Not set"}</div>
+                                          {batch.discardDateIsLegacy && <div className="whitespace-nowrap opacity-70">Legacy cutoff</div>}
+                                          {!batch.ageEligible && (
+                                            <div className="text-error">
+                                              {batch.discardDate && batch.discardDate <= today ? "Expired" : "Unavailable"}
+                                            </div>
+                                          )}
+                                          <button type="button" className="btn btn-ghost btn-xs whitespace-nowrap"
+                                            aria-label={`Edit discard date for ${batchCode}`} disabled={isSavingInventory}
+                                            onClick={() => changeBatchDiscardDate(batch.id, discardDate)}>
+                                            {batch.discardDate ? "Edit date" : "Set date"}
+                                          </button>
+                                        </>
                                       )}
                                     </td>
                                     <td>{batch.note || "-"}</td>

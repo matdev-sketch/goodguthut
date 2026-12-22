@@ -71,7 +71,7 @@ test("SKU symbol can be changed or cleared and is validated on save", async () =
   assert.deepEqual(updates, [{ inventoryBatchPrefix: "PPFS" }, { inventoryBatchPrefix: "" }]);
 });
 
-test("new batches use the updated SKU symbol and retain the previous batch code", async () => {
+test("new batches use the updated SKU symbol and persist their discard dates", async () => {
   const { sku, patch } = fixture({
     _id: "sku-test",
     sku: "PINEAPPLE-SPARKLE",
@@ -84,11 +84,11 @@ test("new batches use the updated SKU symbol and retain the previous batch code"
   const batches = [existingBatch];
   const session = { withTransaction: async (run) => run(), endSession: async () => {} };
   const batchCodes = load("../libs/inventory-batch-codes.js", {}, ["formatInventoryBatchCode", "parseInventoryBatchCode"]);
-  const { parseDateKeyToIstDate } = load("../libs/subscription-schedule.js", {}, ["parseDateKeyToIstDate"]);
+  const schedule = load("../libs/subscription-schedule.js", {}, ["addDaysToDateKey", "parseDateKeyToIstDate"]);
   const { updateSkuInventory } = load("../libs/inventory.js", {
     ...batchCodes,
     getDateKeyInIndia: () => "2026-11-20",
-    parseDateKeyToIstDate,
+    ...schedule,
     mongoose: { startSession: async () => session },
     Sku: { findById: () => ({ session: async () => sku }) },
     InventoryBatch: {
@@ -101,8 +101,8 @@ test("new batches use the updated SKU symbol and retain the previous batch code"
     },
     InventoryMovement: { create: async () => {} },
   }, ["updateSkuInventory"]);
-  const nextBatch = (batchCode) => updateSkuInventory({
-    skuId: sku._id, action: "add_batch", batchCode, productionDate: "2026-11-20", quantity: 2,
+  const nextBatch = (batchCode, discardDate) => updateSkuInventory({
+    skuId: sku._id, action: "add_batch", batchCode, productionDate: "2026-11-20", discardDate, quantity: 2,
   });
 
   assert.equal((await patch({ inventoryBatchPrefix: "PPFS" })).status, 200);
@@ -112,8 +112,14 @@ test("new batches use the updated SKU symbol and retain the previous batch code"
     ["sku-test", "PPSP261121"],
     ["sku-test", "PPFS261122"],
   ]);
+  assert.equal(batches[1].discardDate, "2026-12-04");
   assert.equal(sku.inventoryOnHand, 16);
   await assert.rejects(nextBatch("PPFS-26-11-22"), { code: "DUPLICATE_BATCH_CODE" });
+
+  await assert.rejects(nextBatch("PPFS-26-11-23", ""), { code: "INVALID_DISCARD_DATE" });
+  await nextBatch("PPFS-26-11-23", "2026-11-27");
+  assert.equal(batches[2].discardDate, "2026-11-27");
+  assert.equal(sku.inventoryOnHand, 18);
 });
 
 test("SKU autosave validates numeric drafts before writing and preserves optional defaults", async () => {

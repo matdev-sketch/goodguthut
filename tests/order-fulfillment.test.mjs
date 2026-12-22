@@ -33,7 +33,10 @@ function fixture(initialStock = [], initialBatches) {
         (!filter._id || filter._id.$in.includes(batch._id)) &&
         (!filter.sku || (filter.sku.$in || [filter.sku]).includes(batch.sku)) &&
         (!filter.quantityRemaining || batch.quantityRemaining > 0) &&
-        (!filter.productionDate || (batch.productionDate >= filter.productionDate.$gte && batch.productionDate <= filter.productionDate.$lte))
+        (!filter.productionDate || batch.productionDate <= filter.productionDate.$lte) &&
+        (!filter.$or || filter.$or.some(({ discardDate, productionDate }) => productionDate
+          ? discardDate.$in.includes(batch.discardDate ?? null) && batch.productionDate >= productionDate.$gte
+          : batch.discardDate > discardDate.$gt))
       ))),
       findOneAndUpdate: async (filter, update) => {
         const batch = state.batches.find((item) => item._id === filter._id);
@@ -91,6 +94,34 @@ test("inventory-only orders exclude undated, future and older stock while accept
   assert.equal(order.inventory.items[0].committedBatches[0].batch, "verified");
   await f.assertOrderInventoryCanFulfill(order, new Date("2026-11-18T18:29:00Z"));
   await assert.rejects(f.assertOrderInventoryCanFulfill(order, new Date("2026-11-18T18:30:00Z")), { code: "INVENTORY_BATCH_TOO_OLD" });
+});
+
+test("stored discard dates determine stock eligibility for delivery and dispatch", async () => {
+  const stock = (id, productionDate, discardDate) => ({
+    _id: id, sku: "KANJI", skuCode: "KANJI", batchCode: id, productionDate, discardDate, quantityRemaining: 3,
+  });
+  const f = fixture([{ sku: "KANJI", inventoryOnHand: 12, inventoryOnly: true }], [
+    stock("older-custom", "2026-11-01", "2026-11-20"),
+    stock("discard-today", "2026-11-15", "2026-11-18"),
+    stock("undated", "", "2026-11-25"),
+    stock("future", "2026-11-19", "2026-11-25"),
+  ]);
+
+  const summary = (await f.getSkuInventorySummaries([...f.state.stock.values()])).get("KANJI");
+  assert.equal(summary.inventoryAvailable, 3);
+  const payload = orderPayload("one_time", [item("KANJI", 3)]);
+  await assert.rejects(f.createOrderPlanWithInventory({
+    orderPayload: { ...payload, nextDeliveryDate: "2026-11-20" },
+  }), { code: "INSUFFICIENT_INVENTORY" });
+
+  const order = await f.createOrderPlanWithInventory({
+    orderPayload: { ...payload, nextDeliveryDate: "2026-11-19" }, commitImmediately: true,
+  });
+  assert.equal(order.inventory.items[0].committedBatches[0].batch, "older-custom");
+  await f.assertOrderInventoryCanFulfill(order, new Date("2026-11-19T18:29:00Z"));
+  await assert.rejects(f.assertOrderInventoryCanFulfill(order, new Date("2026-11-19T18:30:00Z")), {
+    code: "INVENTORY_BATCH_TOO_OLD",
+  });
 });
 
 test("a hold that ages out for inventory-only orders remains blocked at payment", async () => {

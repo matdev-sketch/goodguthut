@@ -41,6 +41,7 @@ function fixture({ batches = [createBatch()], orders = [], reserved = 0 } = {}) 
     mongoose: { startSession: async () => session },
     Sku: { findById: (id) => inSession(id === skuId ? {
       ...sku,
+      markModified: (field) => assert.equal(field, "inventoryOnHand"),
       async save({ session: activeSession }) {
         assert.equal(activeSession, session);
         sku.inventoryOnHand = this.inventoryOnHand;
@@ -65,7 +66,10 @@ function fixture({ batches = [createBatch()], orders = [], reserved = 0 } = {}) 
         if (filter.sku === skuId) return { sort: () => ({ limit: async () => batches }) };
         return inSession(batches.filter((batch) =>
           filter.sku.$in.includes(batch.sku) && batch.quantityRemaining > 0 &&
-          batch.productionDate >= filter.productionDate.$gte && batch.productionDate <= filter.productionDate.$lte));
+          batch.productionDate <= filter.productionDate.$lte &&
+          filter.$or.some(({ discardDate, productionDate }) => productionDate
+            ? discardDate.$in.includes(batch.discardDate ?? null) && batch.productionDate >= productionDate.$gte
+            : batch.discardDate > discardDate.$gt)));
       },
       deleteOne: async (filter, { session: activeSession }) => {
         assert.equal(activeSession, session);
@@ -90,6 +94,9 @@ function fixture({ batches = [createBatch()], orders = [], reserved = 0 } = {}) 
     sku, batches, movements,
     list: () => listSkuInventoryBatches({ skuId }),
     rename: (batchCode, id = batchId) => updateSkuInventory({ skuId, action: "rename_batch", batchId: id, batchCode }),
+    setDiscardDate: (discardDate, id = batchId) => updateSkuInventory({
+      skuId, action: "update_discard_date", batchId: id, discardDate,
+    }),
     remove: (id = batchId) => updateSkuInventory({ skuId, action: "delete_batch", batchId: id }),
   };
 }
@@ -165,4 +172,39 @@ test("deleting stock preserves existing holds at their delivery dates", async ()
   await covered.remove();
   assert.equal(covered.sku.inventoryOnHand, 8);
   assert.equal(covered.sku.inventoryReserved, 8);
+});
+
+test("admins can save a custom discard date and invalid dates leave the batch untouched", async () => {
+  const f = fixture();
+  for (const date of ["", "2026-11-15", "2026-11-31"]) {
+    await assert.rejects(f.setDiscardDate(date), { code: "INVALID_DISCARD_DATE" });
+  }
+  assert.equal(f.batches[0].discardDate, undefined);
+  assert.equal(f.movements.length, 0);
+
+  await f.setDiscardDate("2026-11-29");
+  assert.equal(f.batches[0].discardDate, "2026-11-29");
+  assert.equal((await f.list())[0].discardDate, "2026-11-29");
+  assert.equal(f.sku.inventoryOnHand, 4);
+  assert.equal(f.movements[0].type, "batch_discard_date_updated");
+  await f.setDiscardDate("2026-11-29");
+  assert.equal(f.movements.length, 1);
+});
+
+test("shortening a discard date respects existing reservations at their delivery dates", async () => {
+  const f = fixture({
+    reserved: 4,
+    orders: [{ nextDeliveryDate: "2026-11-25", inventory: { items: [{ sku: "SPARKLE", reservedQuantity: 4 }] } }],
+    batches: [createBatch({ discardDate: "2026-11-30" }), createBatch({
+      _id: otherId, batchCode: "PPSP261105", sequence: 5, discardDate: "2026-11-24",
+    })],
+  });
+
+  await assert.rejects(f.setDiscardDate("2026-11-25"), { code: "BATCH_STOCK_RESERVED" });
+  assert.equal(f.batches[0].discardDate, "2026-11-30");
+  assert.equal(f.movements.length, 0);
+
+  await f.setDiscardDate("2026-11-26");
+  assert.equal(f.batches[0].discardDate, "2026-11-26");
+  assert.equal(f.sku.inventoryReserved, 4);
 });

@@ -66,6 +66,7 @@ export async function PATCH(req, { params }) {
       batchId: body?.batchId,
       batchCode: body?.batchCode,
       productionDate: body?.productionDate,
+      discardDate: body?.discardDate,
       quantity: body?.quantity,
       note: body?.note,
       actor: {

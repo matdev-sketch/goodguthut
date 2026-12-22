@@ -12,11 +12,20 @@ import Sku from "@/models/Sku";
 
 export const WEBSITE_INVENTORY_HOLD_MS = 30 * 60 * 1000;
 export const LOW_STOCK_MAX = 3;
-export const MAX_INVENTORY_AGE_DAYS = 10;
+const LEGACY_BATCH_MAX_AGE_DAYS = 10;
+const MAX_UNBATCHED_INVENTORY_AGE_DAYS = 10;
+const DEFAULT_INVENTORY_DISCARD_DAYS = 14;
 
-const productionCutoff = (dateKey) => addDaysToDateKey(dateKey, -MAX_INVENTORY_AGE_DAYS);
-const eligibleProductionDate = (date, today, fulfillmentDate = today) =>
-  Boolean(parseDateKeyToIstDate(date) && date <= today && date >= productionCutoff(fulfillmentDate));
+// Legacy batches were eligible through day ten. The discard date is exclusive.
+const getBatchDiscardDate = (batch) =>
+  batch.discardDate || addDaysToDateKey(batch.productionDate, LEGACY_BATCH_MAX_AGE_DAYS + 1);
+
+const isBatchEligible = (batch, today, fulfillmentDate = today) => {
+  const { productionDate } = batch;
+  const discardDate = getBatchDiscardDate(batch);
+  return Boolean(parseDateKeyToIstDate(productionDate) && productionDate <= today &&
+    parseDateKeyToIstDate(discardDate) && discardDate > productionDate && fulfillmentDate < discardDate);
+};
 
 const inventoryDates = (order = {}) => {
   const today = getDateKeyInIndia();
@@ -91,11 +100,18 @@ const getEligibleOnHandBySku = async (skuDocs, { session, today, fulfillmentDate
   const query = InventoryBatch.find({
     sku: { $in: ids },
     quantityRemaining: { $gt: 0 },
-    productionDate: { $gte: productionCutoff(fulfillmentDate), $lte: today },
+    productionDate: { $lte: today },
+    $or: [
+      { discardDate: { $gt: fulfillmentDate } },
+      {
+        discardDate: { $in: [null, ""] },
+        productionDate: { $gte: addDaysToDateKey(fulfillmentDate, -LEGACY_BATCH_MAX_AGE_DAYS) },
+      },
+    ],
   });
   const batches = session ? await query.session(session) : await query;
   for (const batch of batches) {
-    if (!eligibleProductionDate(batch.productionDate, today, fulfillmentDate)) continue;
+    if (!isBatchEligible(batch, today, fulfillmentDate)) continue;
     const id = String(batch.sku);
     totals.set(id, (totals.get(id) || 0) + integer(batch.quantityRemaining));
   }
@@ -294,7 +310,7 @@ const consumeInventoryBatchesInSession = async ({ skuDoc, quantity, session, dat
   }
 
   const ordered = stocktake ? batches : batches
-    .filter((batch) => eligibleProductionDate(batch.productionDate, dates.today, dates.fulfillmentDate))
+    .filter((batch) => isBatchEligible(batch, dates.today, dates.fulfillmentDate))
     .sort((left, right) => left.productionDate.localeCompare(right.productionDate));
   for (const batch of ordered) {
     if (!remaining) break;
@@ -1143,16 +1159,19 @@ const renameInventoryBatch = async ({ batch, batchCode, sku, session, actor }) =
   });
 };
 
-const ensureBatchDeletionPreservesReservations = async ({ sku, batch, nextOnHand, session }) => {
+const ensureBatchChangePreservesReservations = async ({ sku, batch, nextOnHand, nextDiscardDate, session }) => {
   const reserved = integer(sku.inventoryReserved);
   const reservationConflict = () => new InventoryError(
-    "Deleting this batch would leave too little stock for existing reservations.",
+    nextDiscardDate
+      ? "Changing this discard date would leave too little stock for existing reservations."
+      : "Deleting this batch would leave too little stock for existing reservations.",
     "BATCH_STOCK_RESERVED"
   );
-  if (nextOnHand < reserved) throw reservationConflict();
+  if (nextOnHand !== undefined && nextOnHand < reserved) throw reservationConflict();
 
   const today = getDateKeyInIndia();
-  if (!reserved || !eligibleProductionDate(batch.productionDate, today)) return;
+  if (!reserved || !batch.quantityRemaining || !isBatchEligible(batch, today) ||
+      (nextDiscardDate && nextDiscardDate >= getBatchDiscardDate(batch))) return;
 
   const orders = await OrderPlan.find({
     "inventory.items": { $elemMatch: { sku: sku.sku, reservedQuantity: { $gt: 0 } } },
@@ -1163,7 +1182,8 @@ const ensureBatchDeletionPreservesReservations = async ({ sku, batch, nextOnHand
     const { fulfillmentDate } = inventoryDates(order);
     recordedHolds += order.inventory.items.reduce((sum, item) =>
       item.sku === sku.sku ? sum + integer(item.reservedQuantity) : sum, 0);
-    if (fulfillmentDate > lastAffectedDelivery && eligibleProductionDate(batch.productionDate, today, fulfillmentDate)) {
+    if (fulfillmentDate > lastAffectedDelivery && isBatchEligible(batch, today, fulfillmentDate) &&
+        (!nextDiscardDate || fulfillmentDate >= nextDiscardDate)) {
       lastAffectedDelivery = fulfillmentDate;
     }
   }
@@ -1178,6 +1198,35 @@ const ensureBatchDeletionPreservesReservations = async ({ sku, batch, nextOnHand
   if (eligibleAfter < reserved) throw reservationConflict();
 };
 
+const validateBatchDiscardDate = (value, productionDate) => {
+  const discardDate = typeof value === "string" ? value.trim() : "";
+  if (!parseDateKeyToIstDate(discardDate) || discardDate <= productionDate) {
+    throw new InventoryError("Enter a valid discard date after the production date.", "INVALID_DISCARD_DATE");
+  }
+  return discardDate;
+};
+
+const updateBatchDiscardDate = async ({ sku, batch, discardDate, session, actor }) => {
+  if (!parseDateKeyToIstDate(batch.productionDate)) {
+    throw new InventoryError("Verify the production date before editing the discard date.", "INVALID_PRODUCTION_DATE");
+  }
+  const nextDiscardDate = validateBatchDiscardDate(discardDate, batch.productionDate);
+  if (nextDiscardDate === batch.discardDate) return;
+
+  const previousDate = getBatchDiscardDate(batch);
+  await ensureBatchChangePreservesReservations({ sku, batch, nextDiscardDate, session });
+  // Serialize eligibility edits with concurrent reservations, which also write the SKU.
+  sku.markModified("inventoryOnHand");
+  await sku.save({ session });
+  batch.discardDate = nextDiscardDate;
+  await batch.save({ session });
+  await writeMovement({
+    session, sku: sku.sku, type: "batch_discard_date_updated", skuAfter: sku, actor,
+    note: `Changed discard date from ${previousDate} to ${nextDiscardDate} for ${formatInventoryBatchCode(batch.batchCode)}`,
+    batchAllocations: [{ batch: batch._id, batchCode: batch.batchCode, quantity: 0 }],
+  });
+};
+
 const deleteInventoryBatch = async ({ sku, batch, session, actor }) => {
   if (!isUnusedInventoryBatch(batch) || await OrderPlan.exists({
     "inventory.items.committedBatches.batch": batch._id,
@@ -1190,7 +1239,7 @@ const deleteInventoryBatch = async ({ sku, batch, session, actor }) => {
   if (nextOnHand < 0) {
     throw new InventoryError("Batch balances do not match on-hand inventory.", "INVENTORY_STATE_CONFLICT");
   }
-  await ensureBatchDeletionPreservesReservations({ sku, batch, nextOnHand, session });
+  await ensureBatchChangePreservesReservations({ sku, batch, nextOnHand, session });
 
   // Reservations and stock updates also write the SKU, so a concurrent change retries the transaction.
   sku.inventoryOnHand = nextOnHand;
@@ -1211,6 +1260,7 @@ export const updateSkuInventory = async ({
   batchId,
   batchCode,
   productionDate,
+  discardDate,
   quantity,
   note = "",
   actor = {},
@@ -1221,7 +1271,7 @@ export const updateSkuInventory = async ({
       return null;
     }
 
-    if (["rename_batch", "delete_batch"].includes(action)) {
+    if (["rename_batch", "delete_batch", "update_discard_date"].includes(action)) {
       if (typeof batchId !== "string" || !/^[a-f\d]{24}$/i.test(batchId)) {
         throw new InventoryError("Select a valid inventory batch.", "INVALID_BATCH_ID");
       }
@@ -1230,8 +1280,10 @@ export const updateSkuInventory = async ({
 
       if (action === "rename_batch") {
         await renameInventoryBatch({ batch, batchCode, sku, session, actor });
-      } else {
+      } else if (action === "delete_batch") {
         await deleteInventoryBatch({ batch, sku, session, actor });
+      } else {
+        await updateBatchDiscardDate({ sku, batch, discardDate, session, actor });
       }
       return sku;
     }
@@ -1285,17 +1337,21 @@ export const updateSkuInventory = async ({
       if (!parseDateKeyToIstDate(verifiedDate) || verifiedDate > getDateKeyInIndia()) {
         throw new InventoryError("Enter a valid production date on or before today.", "INVALID_PRODUCTION_DATE");
       }
+      const verifiedDiscardDate = validateBatchDiscardDate(
+        discardDate === undefined ? addDaysToDateKey(verifiedDate, DEFAULT_INVENTORY_DISCARD_DAYS) : discardDate,
+        verifiedDate
+      );
 
       if (action === "date_batch") {
         const batch = await InventoryBatch.findOneAndUpdate(
           { sku: sku._id, batchCode: parsedBatch.canonical, productionDate: { $in: [null, ""] } },
-          { $set: { productionDate: verifiedDate } },
+          { $set: { productionDate: verifiedDate, discardDate: verifiedDiscardDate } },
           { new: true, runValidators: true, session }
         );
         if (!batch) throw new InventoryError("This batch no longer needs a production date.", "BATCH_NOT_UNDATED");
         await writeMovement({
           session, sku: sku.sku, type: "batch_date_verified", skuAfter: sku, actor,
-          note: `Verified production date ${verifiedDate} for ${formatInventoryBatchCode(batch.batchCode)}`,
+          note: `Verified production date ${verifiedDate} and discard date ${verifiedDiscardDate} for ${formatInventoryBatchCode(batch.batchCode)}`,
           batchAllocations: [{ batch: batch._id, batchCode: batch.batchCode, quantity: 0 }],
         });
         return sku;
@@ -1347,6 +1403,7 @@ export const updateSkuInventory = async ({
               month: parsedBatch.month,
               sequence: parsedBatch.sequence,
               productionDate: verifiedDate,
+              discardDate: verifiedDiscardDate,
               quantityReceived: batchQuantity,
               quantityRemaining: batchQuantity,
               status: "active",
@@ -1448,7 +1505,9 @@ export const listSkuInventoryBatches = async ({ skuId, limit = 100 }) => {
   return batches.map((batch) => ({
     ...(batch.toJSON?.() || batch.toObject?.() || batch),
     displayBatchCode: formatInventoryBatchCode(batch.batchCode),
-    ageEligible: eligibleProductionDate(batch.productionDate, today),
+    discardDate: getBatchDiscardDate(batch),
+    discardDateIsLegacy: !batch.discardDate && Boolean(parseDateKeyToIstDate(batch.productionDate)),
+    ageEligible: isBatchEligible(batch, today),
     canDelete: isUnusedInventoryBatch(batch),
   }));
 };
@@ -1520,7 +1579,7 @@ const getUnavailableCommittedStock = async (orderPlan, dates, session) => {
     const valid = allocations.filter((allocation) => {
       const batch = byId.get(String(allocation.batch));
       return batch?.skuCode === item.sku &&
-        eligibleProductionDate(batch.productionDate, dates.today, dates.fulfillmentDate);
+        isBatchEligible(batch, dates.today, dates.fulfillmentDate);
     });
     const total = Math.max(integer(item.committedQuantity),
       allocations.reduce((sum, allocation) => sum + integer(allocation.quantity), 0));
@@ -1570,7 +1629,8 @@ export const assertOrderInventoryCanFulfill = async (orderPlan, dispatchDate = n
   const dateKey = getDateKeyInIndia(dispatchDate);
   const needsProductionDate = needsOrderProductionDate(orderPlan);
   const verified = needsProductionDate ? String(oldestProductionDate || "").trim() : "";
-  if (needsProductionDate && !eligibleProductionDate(verified, dateKey)) {
+  if (needsProductionDate && (!parseDateKeyToIstDate(verified) || verified > dateKey ||
+      verified < addDaysToDateKey(dateKey, -MAX_UNBATCHED_INVENTORY_AGE_DAYS))) {
     throw new InventoryError(
       "Enter the oldest actual production date of the items without recorded batches. It must be within 10 days of dispatch.",
       "ORDER_PRODUCTION_DATE_REQUIRED"
@@ -1580,7 +1640,7 @@ export const assertOrderInventoryCanFulfill = async (orderPlan, dispatchDate = n
   if (orderPlan.mode === "recurring" && orderPlan.inventory?.fulfillmentPolicy === "fresh_batch") return verified;
   if ((await getUnavailableCommittedStock(orderPlan, { today: dateKey })).length) {
     throw new InventoryError(
-      "This order has stock more than 10 days old or without a verified production date. Resolve its batches before dispatch.",
+      "This order has stock at or beyond its discard date, or without a verified production date. Resolve its batches before dispatch.",
       "INVENTORY_BATCH_TOO_OLD"
     );
   }
